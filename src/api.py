@@ -144,6 +144,35 @@ def graphql_get(query_hash, operation_name, variables, features=None, *, tokens=
     )
 
 
+def xweb_query_get(operation_name, variables, *, tokens=None):
+    """Run an x-web read query the way the live client sends it, or None.
+
+    None means the live client is not x-web or does not carry this query: the
+    caller then falls back to the legacy x.com/i/api endpoint.  The x-web client
+    sends Relay queries to api.x.com/graphql/<id>/<name> with every variable
+    (including its provided ones) in ``variables`` and no feature flags.
+    """
+    tokens = tokens or get_tokens()
+    snapshot = _snapshot(tokens)
+    if snapshot is None or webclient.layout(snapshot) != "x-web":
+        return None
+    query_id = webclient.read_query_id(snapshot, operation_name)
+    if not query_id and not snapshot.get("routes_scanned"):
+        # A snapshot taken before this tool looked in route chunks: refresh it once.
+        try:
+            snapshot = webclient.load(tokens, tokens["alias"], refresh=True)
+        except webclient.WebClientError:
+            return None
+        query_id = webclient.read_query_id(snapshot, operation_name)
+    if not query_id:
+        return None
+    path = f"/graphql/{query_id}/{operation_name}"
+    return _send(
+        "GET", path, tokens, query={"variables": json.dumps(variables, separators=(",", ":"))},
+        snapshot=snapshot, url=webclient.XWEB_API_ORIGIN + path, site="same-site",
+    )
+
+
 # Chrome caches a CORS preflight for at most two hours (api.x.com allows 20 days).
 PREFLIGHT_TTL = 2 * 60 * 60
 

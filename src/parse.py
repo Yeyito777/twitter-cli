@@ -1,6 +1,40 @@
 """Parse Twitter API response structures into clean data."""
 
-from datetime import datetime
+from datetime import datetime, timezone
+
+
+def xweb_tweet(result):
+    """A tweet of X's x-web client (Relay: details, counts, ...) in the legacy shape.
+
+    The legacy parser then reads it as before.  Results already in the legacy
+    shape (no ``details``) are returned unchanged.
+    """
+    if not isinstance(result, dict) or not isinstance(result.get("details"), dict):
+        return result
+    details, counts = result["details"], result.get("counts") or {}
+    legacy = dict(result.get("legacy") or {})
+    legacy.setdefault("full_text", details.get("full_text", ""))
+    legacy.setdefault("created_at", "")
+    millis = details.get("created_at_ms")
+    if millis and not legacy["created_at"]:
+        stamp = datetime.fromtimestamp(int(millis) / 1000, tz=timezone.utc)
+        legacy["created_at"] = stamp.strftime("%a %b %d %H:%M:%S %z %Y")
+    for key in ("favorite_count", "retweet_count", "reply_count", "quote_count", "bookmark_count"):
+        legacy.setdefault(key, counts.get(key, 0))
+    reply_user = (result.get("reply_to_user_results") or {}).get("result") or {}
+    reply_to = (reply_user.get("core") or {}).get("screen_name") or reply_user.get("screen_name")
+    if reply_to:
+        legacy.setdefault("in_reply_to_screen_name", reply_to)
+        legacy.setdefault("in_reply_to_status_id_str", (result.get("reply_to_results") or {}).get("rest_id"))
+    media = result.get("media_entities2") or []
+    if media and not legacy.get("extended_entities"):
+        legacy["extended_entities"] = {"media": media}
+    out = {**result, "legacy": legacy}
+    quoted = (result.get("quoted_tweet_results") or {}).get("result")
+    if quoted and "quoted_status_result" not in out:
+        out["quoted_status_result"] = {"result": xweb_tweet(quoted)}
+        legacy["is_quote_status"] = True
+    return out
 
 
 def parse_tweet(result):
@@ -12,6 +46,7 @@ def parse_tweet(result):
     if not result:
         return None
 
+    result = xweb_tweet(result)
     typename = result.get("__typename", "")
 
     # Unwrap visibility wrapper
@@ -188,7 +223,8 @@ def parse_timeline_entries(entries):
         typename = content.get("__typename", "")
 
         if typename == "TimelineTimelineItem":
-            item = content.get("itemContent", {})
+            # x-web sends the item as "content", legacy as "itemContent".
+            item = content.get("itemContent") or content.get("content") or {}
             item_type = item.get("__typename", "")
 
             if item_type == "TimelineTweet":
@@ -208,7 +244,7 @@ def parse_timeline_entries(entries):
                     items.append(trend)
 
         elif typename == "TimelineTimelineCursor":
-            cursor_type = content.get("cursorType", "")
+            cursor_type = content.get("cursorType") or content.get("cursor_type", "")
             if cursor_type in ("Top", "Bottom"):
                 cursors[cursor_type.lower()] = content.get("value", "")
 

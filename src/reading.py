@@ -3,7 +3,7 @@
 import argparse
 import sys
 
-from src.api import graphql_get, rest_get
+from src.api import graphql_get, rest_get, xweb_query_get
 from src.parse import parse_timeline_entries, parse_tweet
 from src.format import format_timeline, format_tweet
 from src.helpers import (
@@ -64,6 +64,37 @@ def tweet(argv):
         print("Tweet not found or could not be parsed.")
 
 
+# Values of the Relay "provided variables" the x-web client adds to every
+# SearchByRawQuery (client-side switches that choose which fields come back).
+XWEB_SEARCH_PROVIDED = {
+    "__relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider": True,
+    "__relay_internal__pv__xclientsfeaturestranslationgroktranslatedpostenabledrelayprovider": False,
+    "__relay_internal__pv__replydownvoteenabledrelayprovider": False,
+    "__relay_internal__pv__postctafetchenabledrelayprovider": False,
+    "__relay_internal__pv__xclientsfeaturestweetcomponentsgrokanalyzepostrelayprovider": False,
+    "__relay_internal__pv__xclientsfeaturestranslationnoteautotranslationenabledrelayprovider": False,
+    "__relay_internal__pv__liveeventpostcontextenabledrelayprovider": False,
+    "__relay_internal__pv__xclientsfeaturestweetsportspostcontextenabledrelayprovider": False,
+    "__relay_internal__pv__timelineuserbioautotranslationrelayprovider": False,
+}
+
+
+def search_data(query, count, cursor, latest):
+    """Raw search response: X's new web client's query, else the legacy one."""
+    product = "Latest" if latest else "Top"
+    data = xweb_query_get("SearchByRawQuery", {
+        "rawQuery": query, "product": product, "querySource": "typed_query",
+        "count": count, "cursor": cursor, "withMediaGridTweet": False,
+        **XWEB_SEARCH_PROVIDED,
+    })
+    if data is not None:
+        return data
+    variables = {"rawQuery": query, "count": count, "querySource": "typed_query", "product": product}
+    if cursor:
+        variables["cursor"] = cursor
+    return graphql_get(Q["SearchTimeline"], "SearchTimeline", variables)
+
+
 def search(argv):
     """Search tweets by keyword, hashtag, or advanced query."""
     p = argparse.ArgumentParser(allow_abbrev=False, prog="twitter search")
@@ -75,16 +106,7 @@ def search(argv):
 
     query = " ".join(args.query)
 
-    variables = {
-        "rawQuery": query,
-        "count": args.count,
-        "querySource": "typed_query",
-        "product": "Latest" if args.latest else "Top",
-    }
-    if args.cursor:
-        variables["cursor"] = args.cursor
-
-    data = graphql_get(Q["SearchTimeline"], "SearchTimeline", variables)
+    data = search_data(query, args.count, args.cursor, args.latest)
 
     instructions = (
         data.get("data", {})
@@ -96,7 +118,8 @@ def search(argv):
 
     entries = []
     for inst in instructions:
-        if inst.get("type") == "TimelineAddEntries":
+        # x-web names the instruction "__typename", the legacy client "type".
+        if (inst.get("type") or inst.get("__typename")) == "TimelineAddEntries":
             entries = inst.get("entries", [])
             break
 

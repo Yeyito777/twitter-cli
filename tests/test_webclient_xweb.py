@@ -96,6 +96,19 @@ class SnapshotTests(_Account):
             expected = reference.generate_transaction_id("POST", path, time_now=now - webclient.TXID_EPOCH)
         self.assertEqual(webclient.transaction_id(snapshot, "POST", path, now=now, random_byte=9), expected)
 
+    def test_extra_loading_animation_elements_do_not_shift_the_frames(self):
+        # X's page now has <style id="loading-x-anim-css"> and a wrapper
+        # <div id="loading-x-anim-svgs"> before the four frames.
+        wrapped = HOME.replace('<svg viewBox="0 0 24 24" id="loading-x-anim-0"',
+                               '<style id="loading-x-anim-css">a{}</style><div id="loading-x-anim-svgs">'
+                               '<svg viewBox="0 0 24 24" id="loading-x-anim-0"', 1)
+        wrapped = wrapped.replace("</svg><script>window.__INITIAL_STATE__", "</svg></div><script>window.__INITIAL_STATE__", 1)
+        self.assertNotEqual(wrapped, HOME)
+        plain, _ = self.snapshot()
+        with patch.object(transport, "request", fake_x(page=wrapped)):
+            snapshot = webclient.fetch(TOKENS)
+        self.assertEqual((snapshot["key"], snapshot["animation_key"]), (plain["key"], plain["animation_key"]))
+
     def test_no_transaction_module_is_a_failure(self):
         page = HOME.replace('["Txid0001"]', '["Route002"]')
         with patch.object(transport, "request", fake_x(page=page)):

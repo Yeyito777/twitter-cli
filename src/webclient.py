@@ -67,6 +67,10 @@ XWEB_REST_WRITES = (
     "/1.1/mutes/users/create.json", "/1.1/mutes/users/destroy.json",
     "/1.1/blocks/create.json", "/1.1/blocks/destroy.json",
 )
+# Read queries the x-web client defines in a route's own chunk, not in a shared
+# one: operation -> the route whose lazy loader (and its imports) carries it.
+XWEB_ROUTE_QUERIES = {"SearchByRawQuery": "/search"}
+XWEB_ROUTE_DEPTH = 2  # imports followed from the route chunk
 # Pages whose bundles (and shared chunks) define GraphQL operations this tool
 # uses outside main.js, e.g. HomeTimeline lives in a shared~…~bundle.HomeTimeline chunk.
 OPERATION_PAGES = ("HomeTimeline", "Notifications", "Bookmarks")
@@ -249,6 +253,13 @@ def _transaction_inputs(html, script):
     from x_client_transaction import ClientTransaction
 
     soup = bs4.BeautifulSoup(html, "html.parser")
+    # The library takes the Nth element whose id starts with "loading-x-anim";
+    # the page now also has a <style id="loading-x-anim-css"> and a wrapper
+    # <div id="loading-x-anim-svgs"> in front of the four frames, so only the
+    # real frames (loading-x-anim-0 … -3) may keep that id.
+    for element in soup.select("[id^='loading-x-anim']"):
+        if not re.fullmatch(r"loading-x-anim-\d+", element.get("id", "")):
+            del element["id"]
     try:
         client = ClientTransaction(home_page_response=soup, ondemand_file_response=script)
     except Exception as e:
@@ -341,6 +352,24 @@ def _count_dependencies(text, counts):
                 counts[names[int(index)]] = counts.get(names[int(index)], 0) + 1 / len(names)
 
 
+def route_loader_chunk(text, route):
+    """The chunk a router script lazily loads for ``route``, or None.
+
+    The route table reads ``q(`/search`)({… loader:V(sF,`loader`) …})`` and
+    ``sF=()=>T(()=>import(`./CLVWEsOR.js`)…``; the minified names change with
+    every build, the shape does not.
+    """
+    start = text.find(f"(`{route}`)(" + "{")
+    if start < 0:
+        return None
+    loader = re.search(r"loader:\w+\((\w+),`loader`\)", text[start:start + 4000])
+    if not loader:
+        return None
+    lazy = re.search(
+        r"[,;{]" + re.escape(loader.group(1)) + r"=\(\)=>\w+\(\(\)=>import\(`\./([\w-]+\.js)`\)", text)
+    return lazy.group(1) if lazy else None
+
+
 def _fetch_xweb(html):
     entry = _XWEB_ENTRY_RE.search(html).group(1)
     loaded = {}
@@ -377,17 +406,50 @@ def _fetch_xweb(html):
 
     for text in loaded.values():
         scan(text)
+
+    def route_chunks():
+        found = {}
+        for route in XWEB_ROUTE_QUERIES.values():
+            for text in loaded.values():
+                chunk = route_loader_chunk(text, route)
+                if chunk:
+                    found[route] = chunk
+                    break
+        return found
+
+    def load_route_queries():
+        """The routes' own chunks, and what they import: where their queries live.
+
+        Other chunks may define a query of the same name for another screen
+        (SearchByRawQuery appears twice); the route's own definition wins.
+        """
+        for chunk in route_chunks().values():
+            seen, pending = set(), [(chunk, 0)]
+            while pending:
+                name, depth = pending.pop()
+                if name in seen:
+                    continue
+                seen.add(name)
+                text = load_chunk(name)
+                for query, op in parse_relay_operations(text).items():
+                    if query in XWEB_ROUTE_QUERIES:
+                        operations[query] = op
+                if depth < XWEB_ROUTE_DEPTH:
+                    pending += [(dep, depth + 1) for dep in _STATIC_IMPORT_RE.findall(text)]
+
     # Then the lazily loaded chunks, most widely shared first, until every
     # write this tool can send is found.
     wanted = {op for op, _variables, _field in XWEB_MUTATIONS.values()}
     for _ in range(XWEB_MAX_CHUNKS):
-        if wanted <= operations.keys() and len(rest) == len(XWEB_REST_WRITES):
+        if (wanted <= operations.keys() and len(rest) == len(XWEB_REST_WRITES)
+                and len(route_chunks()) == len(set(XWEB_ROUTE_QUERIES.values()))):
             break
         candidates = [name for name in counts if name not in loaded]
         if not candidates:
             break
         name = min(candidates, key=lambda name: (-counts[name], name))
         scan(load_chunk(name))
+    load_route_queries()
     if not operations:
         raise WebClientError("no Relay operations found in the x-web scripts")
     if XWEB_GRAPHQL not in "".join(loaded.values()):
@@ -401,6 +463,7 @@ def _fetch_xweb(html):
         "key": key,
         "animation_key": animation_key,
         "operations": operations,
+        "routes_scanned": True,
         "rest_writes": sorted(rest),
         "switches": parse_initial_switches(html),
     }
@@ -440,6 +503,14 @@ def operation(snapshot, name):
     switches = snapshot.get("switches") or {}
     features = {feature: bool(switches.get(feature, False)) for feature in op["features"]}
     return op["queryId"], features
+
+
+def read_query_id(snapshot, name):
+    """queryId of an x-web read query, or None (client-web snapshots have none)."""
+    if layout(snapshot) != "x-web":
+        return None
+    op = (snapshot.get("operations") or {}).get(name)
+    return op["queryId"] if op and op.get("type") == "query" else None
 
 
 def write_problem(snapshot, operation_name):
