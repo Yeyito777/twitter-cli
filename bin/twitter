@@ -27,7 +27,7 @@ commands:
     dm <@user_or_id>     Read a DM, or send exact stdin text with --send
 
   Posting:
-    post                 Post exact stdin text (--reply, --quote, --media FILE)
+    post                 Post exact stdin text (--reply, --quote, --media FILE; >280 if verified)
     reply <tweet>        Reply using exact stdin text (--media FILE)
     delete <id_or_url>   Delete one of your own tweets
 

@@ -9,3 +9,4 @@ var g={params:{id:`post-id`,metadata:{},name:`CreateTweet`,operationKind:`mutati
 async function s({userId:t}){await Ct(`/1.1/friendships/create.json`,{method:`POST`,body:C({user_id:t})})}
 async function d2({userId:t}){await Ct(`/1.1/friendships/destroy.json`,{method:`POST`,body:C({user_id:t})})}
 function menu(){return import(`./Menu0001.js`),__vite__mapDeps([0])}
+var nt={params:{id:`note-id`,metadata:{},name:`createTweetNoteTweetMutation`,operationKind:`mutation`,text:null}};

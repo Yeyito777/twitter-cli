@@ -323,3 +323,45 @@ class PostTests(WriteTests):
             posting._confirm_visible("777")
         self.assertEqual(stop.exception.code, 3)
         self.assertIn("not visible", err.getvalue())
+
+
+class LongPostTests(WriteTests):
+    """Over 280 weighted characters: a long post for a verified account, refused otherwise."""
+
+    def test_short_post_uses_create_tweet(self):
+        self.assertEqual(posting._pick_operation("a" * 280), ("CreateTweet", "create_tweet"))
+
+    def test_weighted_length_counts_links_and_wide_characters_like_x(self):
+        self.assertEqual(posting.weighted_length("abc"), 3)
+        self.assertEqual(posting.weighted_length("漢字"), 4)
+        self.assertEqual(posting.weighted_length("see https://example.com/a/very/long/path/that/goes/on"), 4 + 23)
+        self.assertEqual(posting.weighted_length("github.com/Yeyito777/bbchallenge-discoveries/tree/main"), 23)
+
+    def test_long_post_from_an_unverified_account_is_refused_before_sending(self):
+        x = fake_x()
+        with (
+            patch.object(api.transport, "request", x), patch.object(posting, "account_is_verified", return_value=False),
+            self.assertRaises(SystemExit) as stop,
+        ):
+            posting._post_text("a" * 300)
+        self.assertIn("not verified", str(stop.exception.code))
+        x.assert_not_called()
+
+    def test_long_post_from_a_verified_account_is_a_note_tweet(self):
+        x = fake_x(answers={"https://api.x.com/graphql/note-id/": {
+            "data": {"notetweet_create": {"tweet_results": {"id": "VHc=", "rest_id": "888"}}}}})
+        out = io.StringIO()
+        with (
+            patch.object(api.transport, "request", x), contextlib.redirect_stdout(out),
+            patch.object(posting, "account_is_verified", return_value=True),
+            patch.object(posting, "record_agent_tweet"), patch.object(posting, "_confirm_visible"),
+        ):
+            posting._post_text("a" * 300)
+        self.assertIn("Tweet ID: 888", out.getvalue())
+        self.assertEqual(x.call_args.args, ("POST", "https://api.x.com/graphql/note-id/createTweetNoteTweetMutation"))
+        self.assertEqual(json.loads(x.call_args.kwargs["data"])["variables"]["tweet_text"], "a" * 300)
+
+    def test_over_the_long_post_limit_is_refused(self):
+        with self.assertRaises(SystemExit) as stop:
+            posting._pick_operation("a" * (posting.LONG_POST_LIMIT + 1))
+        self.assertIn("at most", str(stop.exception.code))

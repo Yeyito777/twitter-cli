@@ -63,23 +63,23 @@ XWEB_MUTATIONS = {
     "CreateBookmark": ("BookmarkAdd", {"tweetId": "tweet_id"}, "tweet_bookmark_put"),
     "DeleteBookmark": ("BookmarkDelete", {"tweetId": "tweet_id"}, "tweet_bookmark_delete"),
     "CreateTweet": ("CreateTweet", None, "create_tweet"),
+    "CreateNoteTweet": ("createTweetNoteTweetMutation", None, "notetweet_create"),   # posts over 280
     "DeleteTweet": ("deleteTweetMutation", {"tweetId": "tweet_id"}, "delete_tweet"),
 }
 # Relay "provided variables" the x-web client adds to an operation's variables.
 # They only switch optional fields of the response on or off, so fixed values
 # are safe: the viewer is logged in, every optional extra is left out.
-XWEB_PROVIDED_VARIABLES = {
-    "CreateTweet": {
-        "__relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider": True,
-        "__relay_internal__pv__replydownvoteenabledrelayprovider": False,
-        "__relay_internal__pv__xclientsfeaturestranslationgroktranslatedpostenabledrelayprovider": False,
-        "__relay_internal__pv__postctafetchenabledrelayprovider": False,
-        "__relay_internal__pv__xclientsfeaturestweetcomponentsgrokanalyzepostrelayprovider": False,
-        "__relay_internal__pv__xclientsfeaturestranslationnoteautotranslationenabledrelayprovider": False,
-        "__relay_internal__pv__liveeventpostcontextenabledrelayprovider": False,
-        "__relay_internal__pv__xclientsfeaturestweetsportspostcontextenabledrelayprovider": False,
-    },
+_COMPOSER_PROVIDED = {
+    "__relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider": True,
+    "__relay_internal__pv__replydownvoteenabledrelayprovider": False,
+    "__relay_internal__pv__xclientsfeaturestranslationgroktranslatedpostenabledrelayprovider": False,
+    "__relay_internal__pv__postctafetchenabledrelayprovider": False,
+    "__relay_internal__pv__xclientsfeaturestweetcomponentsgrokanalyzepostrelayprovider": False,
+    "__relay_internal__pv__xclientsfeaturestranslationnoteautotranslationenabledrelayprovider": False,
+    "__relay_internal__pv__liveeventpostcontextenabledrelayprovider": False,
+    "__relay_internal__pv__xclientsfeaturestweetsportspostcontextenabledrelayprovider": False,
 }
+XWEB_PROVIDED_VARIABLES = {"CreateTweet": _COMPOSER_PROVIDED, "CreateNoteTweet": _COMPOSER_PROVIDED}
 # REST writes the x-web client sends to api.x.com (form body user_id=...), and the media upload.
 XWEB_REST_WRITES = (
     "/1.1/friendships/create.json", "/1.1/friendships/destroy.json",
