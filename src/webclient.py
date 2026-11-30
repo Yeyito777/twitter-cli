@@ -51,8 +51,10 @@ XWEB_GRAPHQL = "https://api.x.com/graphql"
 XWEB_API_ORIGIN = "https://api.x.com"
 # Shared chunks fetched at most while looking for the write operations; a
 # /home load in Chrome fetches ~45 scripts.
-XWEB_MAX_CHUNKS = 60
+XWEB_MAX_CHUNKS = 150
 # Tool write -> (x-web operation, {x-web variable: tool variable}, response field).
+# A renames map of None sends the tool's variables unchanged (CreateTweet keeps
+# its snake_case names on x-web).
 XWEB_MUTATIONS = {
     "FavoriteTweet": ("FavoriteTweet", {"tweetId": "tweet_id"}, "favorite_tweet"),
     "UnfavoriteTweet": ("likeButtonControlUnfavoriteMutation", {"tweetId": "tweet_id"}, "unfavorite_tweet"),
@@ -60,12 +62,30 @@ XWEB_MUTATIONS = {
     "DeleteRetweet": ("retweetButtonUnretweetMutation", {"tweetId": "source_tweet_id"}, "unretweet"),
     "CreateBookmark": ("BookmarkAdd", {"tweetId": "tweet_id"}, "tweet_bookmark_put"),
     "DeleteBookmark": ("BookmarkDelete", {"tweetId": "tweet_id"}, "tweet_bookmark_delete"),
+    "CreateTweet": ("CreateTweet", None, "create_tweet"),
+    "DeleteTweet": ("deleteTweetMutation", {"tweetId": "tweet_id"}, "delete_tweet"),
 }
-# REST writes the x-web client sends to api.x.com (form body user_id=...).
+# Relay "provided variables" the x-web client adds to an operation's variables.
+# They only switch optional fields of the response on or off, so fixed values
+# are safe: the viewer is logged in, every optional extra is left out.
+XWEB_PROVIDED_VARIABLES = {
+    "CreateTweet": {
+        "__relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider": True,
+        "__relay_internal__pv__replydownvoteenabledrelayprovider": False,
+        "__relay_internal__pv__xclientsfeaturestranslationgroktranslatedpostenabledrelayprovider": False,
+        "__relay_internal__pv__postctafetchenabledrelayprovider": False,
+        "__relay_internal__pv__xclientsfeaturestweetcomponentsgrokanalyzepostrelayprovider": False,
+        "__relay_internal__pv__xclientsfeaturestranslationnoteautotranslationenabledrelayprovider": False,
+        "__relay_internal__pv__liveeventpostcontextenabledrelayprovider": False,
+        "__relay_internal__pv__xclientsfeaturestweetsportspostcontextenabledrelayprovider": False,
+    },
+}
+# REST writes the x-web client sends to api.x.com (form body user_id=...), and the media upload.
 XWEB_REST_WRITES = (
     "/1.1/friendships/create.json", "/1.1/friendships/destroy.json",
     "/1.1/mutes/users/create.json", "/1.1/mutes/users/destroy.json",
     "/1.1/blocks/create.json", "/1.1/blocks/destroy.json",
+    "/i/media/upload.json",   # on upload.x.com (api.upload_media), not api.x.com
 )
 # Read queries the x-web client defines in a route's own chunk, not in a shared
 # one: operation -> the route whose lazy loader (and its imports) carries it.
@@ -543,7 +563,9 @@ def write_request(snapshot, operation_name, variables):
     name, renames, field = XWEB_MUTATIONS[operation_name]
     query_id = snapshot["operations"][name]["queryId"]
     path = f"/graphql/{query_id}/{name}"
-    body = {"queryId": query_id, "variables": {new: variables[old] for new, old in renames.items()}}
+    sent = dict(variables) if renames is None else {new: variables[old] for new, old in renames.items()}
+    sent.update(XWEB_PROVIDED_VARIABLES.get(operation_name, {}))
+    body = {"queryId": query_id, "variables": sent}
     return {"url": XWEB_API_ORIGIN + path, "path": path, "body": body, "field": field, "site": "same-site"}
 
 

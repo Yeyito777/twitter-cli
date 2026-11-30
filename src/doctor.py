@@ -47,7 +47,7 @@ def doctor(argv):
             ported = [*webclient.XWEB_MUTATIONS, *webclient.XWEB_REST_WRITES]
             missing = [name for name in ported if webclient.write_problem(snapshot, name)]
             unported = [name for name in WRITE_OPERATIONS if name not in webclient.XWEB_MUTATIONS]
-            print(f"  Not yet sent the new client's way (paused): {', '.join(unported)}, DMs")
+            print(f"  Not yet sent the new client's way (paused): {', '.join([*unported, 'DMs'])}")
         if missing:
             problems.append(f"write operations missing from the live client: {', '.join(missing)}")
         drift = sorted(name for name, query_id in Q.items()

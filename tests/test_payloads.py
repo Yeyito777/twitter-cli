@@ -55,6 +55,7 @@ class PostingPayloadTests(unittest.TestCase):
             patch.object(posting, "graphql_post", graphql),
             patch.object(posting, "parse_tweet", return_value=None),
             patch.object(posting, "record_agent_tweet"),
+            patch.object(posting, "_confirm_visible"),
             patch.object(posting.sys, "stdin", io.StringIO(payload)),
             contextlib.redirect_stdout(io.StringIO()),
         ):
@@ -71,7 +72,7 @@ class PostingPayloadTests(unittest.TestCase):
             patch.object(posting.sys, "stdin", io.StringIO(payload)),
         ):
             posting.reply(["123456"])
-        post_text.assert_called_once_with(payload, reply="123456")
+        post_text.assert_called_once_with(payload, reply="123456", media=[])
 
     def test_inline_and_missing_post_payloads_fail_before_api_access(self):
         for argv, expected in (

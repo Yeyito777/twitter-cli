@@ -7,6 +7,7 @@ import os
 import tempfile
 import time
 import unittest
+import urllib.parse
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -218,8 +219,8 @@ class WriteTests(_Account):
     def test_writes_not_ported_to_x_web_stay_paused(self):
         x = fake_x()
         with patch.object(api.transport, "request", x):
-            with self.assertRaisesRegex(write_guard.WritePaused, "CreateTweet is not ported"):
-                posting.graphql_post("q", "CreateTweet", {"tweet_text": "x"})
+            with self.assertRaisesRegex(write_guard.WritePaused, "PinTweet is not ported"):
+                posting.graphql_post("q", "PinTweet", {"tweet_id": "1"})
             with self.assertRaisesRegex(write_guard.WritePaused, "not ported"):
                 api.rest_post("/1.1/dm/new2.json", {"text": "x"})
         x.assert_not_called()
@@ -236,8 +237,89 @@ class WriteTests(_Account):
             doctor.doctor([])
         self.assertIn("Writes: allowed", out.getvalue())
         self.assertIn("x-web", out.getvalue())
-        self.assertIn("(paused): CreateTweet, DeleteTweet, DMs", out.getvalue())
+        self.assertIn("(paused): DMs", out.getvalue())
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PostTests(WriteTests):
+    """CreateTweet, deleteTweetMutation and the media upload on x-web."""
+
+    def test_tweet_is_sent_as_the_x_web_composer_sends_it(self):
+        x = fake_x(answers={"https://api.x.com/graphql/post-id/": {
+            "data": {"create_tweet": {"tweet_results": {"id": "VHc=", "rest_id": "777"}}}}})
+        out = io.StringIO()
+        with (
+            patch.object(api.transport, "request", x), contextlib.redirect_stdout(out),
+            patch.object(posting, "record_agent_tweet"), patch.object(posting, "_confirm_visible") as seen,
+        ):
+            posting._post_text("hello", reply="55")
+        self.assertIn("Tweet ID: 777", out.getvalue())
+        seen.assert_called_once_with("777")
+        self.assertEqual(x.call_args.args, ("POST", "https://api.x.com/graphql/post-id/CreateTweet"))
+        body = json.loads(x.call_args.kwargs["data"])
+        self.assertEqual(body["queryId"], "post-id")
+        variables = body["variables"]
+        self.assertEqual(variables["tweet_text"], "hello")
+        self.assertEqual(variables["reply"], {"in_reply_to_tweet_id": "55", "exclude_reply_user_ids": []})
+        self.assertEqual(variables["media"], {"media_entities": [], "possibly_sensitive": False})
+        provided = webclient.XWEB_PROVIDED_VARIABLES["CreateTweet"]
+        self.assertTrue(provided.items() <= variables.items())
+
+    def test_delete_renames_its_variable(self):
+        x = fake_x(answers={"https://api.x.com/graphql/del-id/": {
+            "data": {"delete_tweet": {"tweet_results": {"rest_id": "9"}}}}})
+        with (
+            patch.object(api.transport, "request", x), contextlib.redirect_stdout(io.StringIO()),
+            patch.object(posting, "unrecord_agent_tweet"),
+        ):
+            posting.delete(["9"])
+        self.assertEqual(x.call_args.args, ("POST", "https://api.x.com/graphql/del-id/deleteTweetMutation"))
+        self.assertEqual(json.loads(x.call_args.kwargs["data"]), {"queryId": "del-id", "variables": {"tweetId": "9"}})
+
+    def test_image_upload_is_init_append_finalize_on_upload_x_com(self):
+        image = Path(self.tmp.name) / "chart.png"
+        image.write_bytes(b"\x89PNG fake image bytes")
+        x = fake_x(answers={
+            "https://upload.x.com/i/media/upload.json?command=INIT": {"media_id_string": "4242"},
+            "https://upload.x.com/i/media/upload.json?command=APPEND": {},
+            "https://upload.x.com/i/media/upload.json?command=FINALIZE": {"media_id_string": "4242"},
+        })
+        with patch.object(api.transport, "request", x):
+            self.assertEqual(api.upload_media(str(image)), "4242")
+        posts = [c for c in x.call_args_list if c.args[0] == "POST"]
+        commands = [urllib.parse.parse_qs(urllib.parse.urlsplit(c.args[1]).query) for c in posts]
+        self.assertEqual([q["command"][0] for q in commands], ["INIT", "APPEND", "FINALIZE"])
+        self.assertEqual(commands[0]["media_type"], ["image/png"])
+        self.assertEqual(commands[0]["media_category"], ["tweet_image"])
+        self.assertEqual(commands[0]["total_bytes"], [str(len(image.read_bytes()))])
+        self.assertEqual(commands[1]["segment_index"], ["0"])
+        append = posts[1]
+        content_type = dict(append.kwargs["headers"])["content-type"]
+        self.assertTrue(content_type.startswith("multipart/form-data; boundary=----WebKitFormBoundary"))
+        self.assertIn(b'name="media"; filename="blob"', append.kwargs["data"])
+        self.assertIn(image.read_bytes(), append.kwargs["data"])
+        headers = dict(posts[0].kwargs["headers"])
+        self.assertEqual(headers["sec-fetch-site"], "same-site")
+        self.assertEqual(headers["cookie"], "auth_token=a; ct0=c")
+
+    def test_unsupported_media_is_refused_before_any_request(self):
+        doc = Path(self.tmp.name) / "notes.txt"
+        doc.write_text("x")
+        x = fake_x()
+        with patch.object(api.transport, "request", x), self.assertRaisesRegex(ValueError, "unsupported media"):
+            api.upload_media(str(doc))
+        x.assert_not_called()
+
+    def test_a_post_x_does_not_show_is_reported(self):
+        missing = {"data": {"tweetResult": {}}}
+        err = io.StringIO()
+        with (
+            patch.object(posting, "graphql_get", return_value=missing), patch.object(posting.time, "sleep"),
+            contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as stop,
+        ):
+            posting._confirm_visible("777")
+        self.assertEqual(stop.exception.code, 3)
+        self.assertIn("not visible", err.getvalue())

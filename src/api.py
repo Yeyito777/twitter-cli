@@ -294,3 +294,75 @@ def rest_post(endpoint, body=None, form=False, *, tokens=None):
                      f"({json.dumps(answer)[:200]}); check before retrying."
         )
     return answer
+
+
+# ---- media upload (x-web: upload.x.com, INIT / APPEND / FINALIZE, parameters in the query string)
+
+UPLOAD_PATH = "/i/media/upload.json"
+UPLOAD_URL = "https://upload.x.com" + UPLOAD_PATH
+UPLOAD_SEGMENT = 4 * 1024 * 1024            # the web client's segment size for images
+UPLOAD_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
+                ".gif": "image/gif"}
+UPLOAD_MAX_IMAGE = 5 * 1024 * 1024
+
+
+def _multipart(field, payload):
+    """A browser-style multipart/form-data body with one file field: (body, content type)."""
+    import secrets
+    import string
+
+    alphabet = string.ascii_letters + string.digits
+    boundary = "----WebKitFormBoundary" + "".join(secrets.choice(alphabet) for _ in range(16))
+    head = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"blob\"\r\n"
+            f"Content-Type: application/octet-stream\r\n\r\n").encode()
+    return head + payload + f"\r\n--{boundary}--\r\n".encode(), f"multipart/form-data; boundary={boundary}"
+
+
+def upload_media(path, *, tokens=None):
+    """Upload one image the way the x-web composer does; returns its media_id string.
+
+    Every request is a write: it passes the write guard first, and X's errors
+    record lockouts like any other write.
+    """
+    import os
+
+    ext = os.path.splitext(path)[1].lower()
+    media_type = UPLOAD_TYPES.get(ext)
+    if not media_type:
+        raise ValueError(f"unsupported media type {ext or '(none)'}: use one of {', '.join(sorted(UPLOAD_TYPES))}")
+    with open(path, "rb") as f:
+        data = f.read()
+    if not data:
+        raise ValueError(f"{path} is empty")
+    if media_type != "image/gif" and len(data) > UPLOAD_MAX_IMAGE:
+        raise ValueError(f"{path} is {len(data)} bytes; X takes images up to {UPLOAD_MAX_IMAGE} bytes")
+    tokens = tokens or get_tokens()
+    snapshot = ensure_writes_allowed(UPLOAD_PATH, tokens)
+    category = "tweet_gif" if media_type == "image/gif" else "tweet_image"
+
+    def call(query, body=None, content_type="application/x-www-form-urlencoded"):
+        return _send_write(
+            "POST", UPLOAD_PATH, tokens, f"media upload {query['command']}", query=query, body=body,
+            content_type=content_type, snapshot=snapshot, url=UPLOAD_URL, site="same-site",
+        )
+
+    init = call({"command": "INIT", "total_bytes": str(len(data)), "media_type": media_type,
+                 "media_category": category})
+    media_id = init.get("media_id_string") if isinstance(init, dict) else None
+    if not media_id:
+        raise TwitterAPIError(200, (), f"media upload INIT gave no media_id ({json.dumps(init)[:200]})")
+    for index, start in enumerate(range(0, len(data), UPLOAD_SEGMENT)):
+        body, content_type = _multipart("media", data[start:start + UPLOAD_SEGMENT])
+        call({"command": "APPEND", "media_id": media_id, "segment_index": str(index)}, body, content_type)
+    final = call({"command": "FINALIZE", "media_id": media_id})
+    info = final.get("processing_info") if isinstance(final, dict) else None
+    for _ in range(30):                        # images rarely need this; GIFs do
+        if not info or info.get("state") in ("succeeded", None):
+            break
+        if info.get("state") == "failed":
+            raise TwitterAPIError(200, (), f"media processing failed: {json.dumps(info)[:200]}")
+        time.sleep(max(1, int(info.get("check_after_secs") or 1)))
+        status = _send("GET", UPLOAD_PATH, tokens, query={"command": "STATUS", "media_id": media_id},
+                       snapshot=snapshot, url=UPLOAD_URL, site="same-site")
+        info = status.get("processing_info") if isinstance(status, dict) else None
+    return media_id
