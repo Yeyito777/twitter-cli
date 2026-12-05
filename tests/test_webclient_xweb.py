@@ -265,8 +265,8 @@ class PostTests(WriteTests):
         self.assertEqual(variables["tweet_text"], "hello")
         self.assertEqual(variables["reply"], {"in_reply_to_tweet_id": "55", "exclude_reply_user_ids": []})
         self.assertEqual(variables["media"], {"media_entities": [], "possibly_sensitive": False})
-        provided = webclient.XWEB_PROVIDED_VARIABLES["CreateTweet"]
-        self.assertTrue(provided.items() <= variables.items())
+        self.assertIs(variables["__relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider"], True)
+        self.assertIs(variables["__relay_internal__pv__replydownvoteenabledrelayprovider"], False)
 
     def test_delete_renames_its_variable(self):
         x = fake_x(answers={"https://api.x.com/graphql/del-id/": {

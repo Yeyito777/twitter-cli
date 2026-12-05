@@ -5,7 +5,7 @@ var c={params:{id:`rt-id`,metadata:{},name:`CreateRetweet`,operationKind:`mutati
 var d={params:{id:`unrt-id`,metadata:{},name:`retweetButtonUnretweetMutation`,operationKind:`mutation`,text:null}};
 var e={params:{id:`bm-id`,metadata:{},name:`BookmarkAdd`,operationKind:`mutation`,text:null}};
 var f={params:{id:`unbm-id`,metadata:{},name:`BookmarkDelete`,operationKind:`mutation`,text:null}};
-var g={params:{id:`post-id`,metadata:{},name:`CreateTweet`,operationKind:`mutation`,text:null}};
+var g={params:{id:`post-id`,metadata:{},name:`CreateTweet`,operationKind:`mutation`,text:null,providedVariables:{__relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider:T,__relay_internal__pv__replydownvoteenabledrelayprovider:_}}};
 async function s({userId:t}){await Ct(`/1.1/friendships/create.json`,{method:`POST`,body:C({user_id:t})})}
 async function d2({userId:t}){await Ct(`/1.1/friendships/destroy.json`,{method:`POST`,body:C({user_id:t})})}
 function menu(){return import(`./Menu0001.js`),__vite__mapDeps([0])}

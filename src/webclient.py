@@ -66,20 +66,31 @@ XWEB_MUTATIONS = {
     "CreateNoteTweet": ("createTweetNoteTweetMutation", None, "notetweet_create"),   # posts over 280
     "DeleteTweet": ("deleteTweetMutation", {"tweetId": "tweet_id"}, "delete_tweet"),
 }
-# Relay "provided variables" the x-web client adds to an operation's variables.
-# They only switch optional fields of the response on or off, so fixed values
-# are safe: the viewer is logged in, every optional extra is left out.
+# Relay "provided variables": each x-web operation lists the ones it takes in
+# ``params.providedVariables`` and the client fills them in from feature
+# switches; the server rejects a request missing any of them (HTTP 422
+# GRAPHQL_VALIDATION_FAILED "must be defined").  They only switch optional
+# fields of the response on or off, so fixed values are safe: the viewer is
+# logged in, every optional extra is left out.  The names come from the
+# snapshot (``operations[name]["provided"]``); the table below is only for
+# snapshots taken before the tool read them.
+PROVIDED_TRUE = frozenset({"__relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider"})
 _COMPOSER_PROVIDED = {
     "__relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider": True,
     "__relay_internal__pv__replydownvoteenabledrelayprovider": False,
     "__relay_internal__pv__xclientsfeaturestranslationgroktranslatedpostenabledrelayprovider": False,
-    "__relay_internal__pv__postctafetchenabledrelayprovider": False,
+    "__relay_internal__pv__xclientsfeaturestweetcomponentspostctapostctafetchenabledrelayprovider": False,
     "__relay_internal__pv__xclientsfeaturestweetcomponentsgrokanalyzepostrelayprovider": False,
     "__relay_internal__pv__xclientsfeaturestranslationnoteautotranslationenabledrelayprovider": False,
     "__relay_internal__pv__liveeventpostcontextenabledrelayprovider": False,
     "__relay_internal__pv__xclientsfeaturestweetsportspostcontextenabledrelayprovider": False,
 }
-XWEB_PROVIDED_VARIABLES = {"CreateTweet": _COMPOSER_PROVIDED, "CreateNoteTweet": _COMPOSER_PROVIDED}
+FALLBACK_PROVIDED = {   # x-web operation -> provided variables
+    "SearchByRawQuery": {
+        **_COMPOSER_PROVIDED, "__relay_internal__pv__timelineuserbioautotranslationrelayprovider": False},
+    "CreateTweet": _COMPOSER_PROVIDED,
+    "createTweetNoteTweetMutation": _COMPOSER_PROVIDED,
+}
 # REST writes the x-web client sends to api.x.com (form body user_id=...), and the media upload.
 XWEB_REST_WRITES = (
     "/1.1/friendships/create.json", "/1.1/friendships/destroy.json",
@@ -332,15 +343,18 @@ _MAPDEPS_TABLE_RE = re.compile(r'm\.f\|\|\(m\.f=\[(.*?)\]\)')
 _MAPDEPS_CALL_RE = re.compile(r'__vite__mapDeps\(\[([\d,]+)\]\)')
 _RELAY_OPERATION_RE = re.compile(
     r'params:\{id:`([\w-]+)`,metadata:\{[^{}]*\},name:`(\w+)`,operationKind:`(\w+)`'
+    r'(?:,text:null,providedVariables:\{([^{}]*)\})?'
 )
+_PROVIDED_NAME_RE = re.compile(r'(__relay_internal__pv__\w+)\s*:')
 _TXID_INDEX_RE = re.compile(r"\(\w{1}\[(\d{1,2})\],\s*16\)")
 
 
 def parse_relay_operations(script):
-    """Relay persisted operations: name -> {queryId, type} (no feature switches)."""
+    """Relay persisted operations: name -> {queryId, type, provided} (no feature switches)."""
     return {
-        name: {"queryId": query_id, "type": kind, "features": [], "fieldToggles": []}
-        for query_id, name, kind in _RELAY_OPERATION_RE.findall(script)
+        name: {"queryId": query_id, "type": kind, "features": [], "fieldToggles": [],
+               "provided": _PROVIDED_NAME_RE.findall(provided)}
+        for query_id, name, kind, provided in _RELAY_OPERATION_RE.findall(script)
     }
 
 
@@ -533,6 +547,15 @@ def read_query_id(snapshot, name):
     return op["queryId"] if op and op.get("type") == "query" else None
 
 
+def provided_variables(snapshot, name):
+    """The Relay provided variables x-web operation ``name`` must be sent with."""
+    op = (snapshot.get("operations") or {}).get(name) or {}
+    names = op.get("provided")
+    if names is None:   # a snapshot from before the tool read them
+        return dict(FALLBACK_PROVIDED.get(name, {}))
+    return {provided: provided in PROVIDED_TRUE for provided in names}
+
+
 def write_problem(snapshot, operation_name):
     """Why the live client cannot carry this write (None when it can)."""
     if layout(snapshot) == "client-web":
@@ -564,7 +587,7 @@ def write_request(snapshot, operation_name, variables):
     query_id = snapshot["operations"][name]["queryId"]
     path = f"/graphql/{query_id}/{name}"
     sent = dict(variables) if renames is None else {new: variables[old] for new, old in renames.items()}
-    sent.update(XWEB_PROVIDED_VARIABLES.get(operation_name, {}))
+    sent = {**provided_variables(snapshot, name), **sent}
     body = {"queryId": query_id, "variables": sent}
     return {"url": XWEB_API_ORIGIN + path, "path": path, "body": body, "field": field, "site": "same-site"}
 

@@ -150,7 +150,8 @@ def xweb_query_get(operation_name, variables, *, tokens=None):
     None means the live client is not x-web or does not carry this query: the
     caller then falls back to the legacy x.com/i/api endpoint.  The x-web client
     sends Relay queries to api.x.com/graphql/<id>/<name> with every variable
-    (including its provided ones) in ``variables`` and no feature flags.
+    (including its Relay provided ones, filled in here) in ``variables`` and
+    no feature flags.
     """
     tokens = tokens or get_tokens()
     snapshot = _snapshot(tokens)
@@ -167,6 +168,7 @@ def xweb_query_get(operation_name, variables, *, tokens=None):
     if not query_id:
         return None
     path = f"/graphql/{query_id}/{operation_name}"
+    variables = {**webclient.provided_variables(snapshot, operation_name), **variables}
     return _send(
         "GET", path, tokens, query={"variables": json.dumps(variables, separators=(",", ":"))},
         snapshot=snapshot, url=webclient.XWEB_API_ORIGIN + path, site="same-site",

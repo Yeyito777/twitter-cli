@@ -69,10 +69,40 @@ class SearchRequest(_Account):
         self.assertEqual((variables["rawQuery"], variables["product"], variables["count"], variables["cursor"]),
                          ("polymarket liquidity", "Latest", 7, None))
         self.assertEqual(variables["querySource"], "typed_query")
-        for name in reading.XWEB_SEARCH_PROVIDED:
-            self.assertIn(name, variables)
+        provided = {k: v for k, v in variables.items() if k.startswith("__relay_internal__pv__")}
+        self.assertEqual(provided, {
+            "__relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider": True,
+            "__relay_internal__pv__xclientsfeaturestweetcomponentspostctapostctafetchenabledrelayprovider": False,
+            "__relay_internal__pv__somebrandnewswitchrelayprovider": False,
+        })
         self.assertIn("the long text of the tweet", text)
         self.assertIn("quoted tweet text", text)
+
+    def test_provided_variable_names_come_from_the_operation(self):
+        script = ("params:{id:`q1`,metadata:{},name:`SearchByRawQuery`,operationKind:`query`,text:null,"
+                  "providedVariables:{__relay_internal__pv__appviewerisloggedinrelayprovider:T,"
+                  "__relay_internal__pv__newctarelayprovider:y}}};"
+                  "params:{id:`q2`,metadata:{},name:`UserByScreenName`,operationKind:`query`,text:null}}")
+        ops = webclient.parse_relay_operations(script)
+        self.assertEqual(ops["SearchByRawQuery"]["provided"], [
+            "__relay_internal__pv__appviewerisloggedinrelayprovider", "__relay_internal__pv__newctarelayprovider"])
+        self.assertEqual(ops["UserByScreenName"]["provided"], [])
+
+    def test_snapshot_without_provided_names_uses_the_fallback_table(self):
+        old = dict(self.live, operations={"SearchByRawQuery": {"queryId": "search-q-id", "type": "query"}})
+        self.assertEqual(webclient.provided_variables(old, "SearchByRawQuery"),
+                         webclient.FALLBACK_PROVIDED["SearchByRawQuery"])
+        self.assertEqual(webclient.provided_variables(old, "UserByScreenName"), {})
+
+    def test_callers_variables_win_over_provided_defaults(self):
+        x = fake_x(answers={"https://api.x.com/graphql/search-q-id/": RESPONSE})
+        name = "__relay_internal__pv__somebrandnewswitchrelayprovider"
+        with patch.object(webclient, "load", return_value=self.live), patch.object(transport, "request", x):
+            api.xweb_query_get("SearchByRawQuery", {"rawQuery": "q", name: True}, tokens=TOKENS)
+        (call,) = [c for c in x.call_args_list
+                   if c.args[0] == "GET" and c.args[1].startswith("https://api.x.com/graphql/")]
+        variables = json.loads(urllib.parse.parse_qs(call.args[1].split("?", 1)[1])["variables"][0])
+        self.assertIs(variables[name], True)
 
     def test_stale_snapshot_triggers_a_refresh_and_uses_the_new_id(self):
         old = {k: v for k, v in self.live.items() if k != "routes_scanned"}
