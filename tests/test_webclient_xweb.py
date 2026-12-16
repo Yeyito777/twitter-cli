@@ -130,6 +130,15 @@ class SnapshotTests(_Account):
         self.assertIn("not found", webclient.write_problem(snapshot, "/1.1/blocks/create.json"))
         self.assertIsNone(webclient.write_problem(snapshot, "FavoriteTweet"))
 
+    def test_scan_cap_is_named_instead_of_blaming_the_live_client(self):
+        snapshot, _ = self.snapshot()
+        self.assertFalse(snapshot["scan_capped"])
+        del snapshot["operations"]["CreateTweet"]
+        snapshot["rest_writes"].remove("/i/media/upload.json")
+        snapshot["scan_capped"] = True
+        self.assertIn("scan cap reached", webclient.write_problem(snapshot, "CreateTweet"))
+        self.assertIn("scan cap reached", webclient.write_problem(snapshot, "/i/media/upload.json"))
+
     def test_reads_keep_the_legacy_query_ids(self):
         snapshot, _ = self.snapshot()
         snapshot["operations"].update(webclient.parse_relay_operations((FIXTURES / "Router01.js").read_text()))

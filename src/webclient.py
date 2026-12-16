@@ -49,9 +49,11 @@ XWEB_BASE = "https://abs.twimg.com/x-web/x-web/"
 XWEB_ASSETS = XWEB_BASE + "assets/"
 XWEB_GRAPHQL = "https://api.x.com/graphql"
 XWEB_API_ORIGIN = "https://api.x.com"
-# Shared chunks fetched at most while looking for the write operations; a
-# /home load in Chrome fetches ~45 scripts.
-XWEB_MAX_CHUNKS = 150
+# Lazy chunks fetched at most while looking for the write operations. The
+# x-web client keeps growing: on Dec 15 2026 the composer's CreateTweet chunk
+# sat past 150 lazy chunks (~430 scripts in all, 13 s with a warm asset cache),
+# so 150 paused every post. Assets are content-hashed and cached on disk.
+XWEB_MAX_CHUNKS = 800
 # Tool write -> (x-web operation, {x-web variable: tool variable}, response field).
 # A renames map of None sends the tool's variables unchanged (CreateTweet keeps
 # its snake_case names on x-web).
@@ -474,12 +476,13 @@ def _fetch_xweb(html):
     # Then the lazily loaded chunks, most widely shared first, until every
     # write this tool can send is found.
     wanted = {op for op, _variables, _field in XWEB_MUTATIONS.values()}
+    scan_capped = True
     for _ in range(XWEB_MAX_CHUNKS):
-        if (wanted <= operations.keys() and len(rest) == len(XWEB_REST_WRITES)
-                and len(route_chunks()) == len(set(XWEB_ROUTE_QUERIES.values()))):
-            break
         candidates = [name for name in counts if name not in loaded]
-        if not candidates:
+        if not candidates or (
+                wanted <= operations.keys() and len(rest) == len(XWEB_REST_WRITES)
+                and len(route_chunks()) == len(set(XWEB_ROUTE_QUERIES.values()))):
+            scan_capped = False
             break
         name = min(candidates, key=lambda name: (-counts[name], name))
         scan(load_chunk(name))
@@ -498,6 +501,8 @@ def _fetch_xweb(html):
         "animation_key": animation_key,
         "operations": operations,
         "routes_scanned": True,
+        "scripts_scanned": len(loaded),
+        "scan_capped": scan_capped,   # stopped at XWEB_MAX_CHUNKS with chunks left unread
         "rest_writes": sorted(rest),
         "switches": parse_initial_switches(html),
     }
@@ -566,12 +571,18 @@ def write_problem(snapshot, operation_name):
         if operation_name not in XWEB_REST_WRITES:
             return f"{operation_name} is not ported to X's new web client yet"
         if operation_name not in (snapshot.get("rest_writes") or ()):
+            if snapshot.get("scan_capped"):
+                return (f"{operation_name} was not found in the first {XWEB_MAX_CHUNKS} lazy chunks"
+                        " (scan cap reached; raise XWEB_MAX_CHUNKS in src/webclient.py)")
             return f"{operation_name} was not found in the live web client"
         return None
     mapping = XWEB_MUTATIONS.get(operation_name)
     if not mapping:
         return f"{operation_name} is not ported to X's new web client yet"
     if mapping[0] not in (snapshot.get("operations") or {}):
+        if snapshot.get("scan_capped"):
+            return (f"{operation_name} ({mapping[0]}) was not found in the first {XWEB_MAX_CHUNKS} lazy chunks"
+                    " (scan cap reached; raise XWEB_MAX_CHUNKS in src/webclient.py)")
         return f"{operation_name} ({mapping[0]}) is not an operation of the live web client"
     return None
 
