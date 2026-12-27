@@ -116,7 +116,7 @@ def format_timeline(items, cursors=None):
     output = "\n".join(parts)
 
     if cursors and cursors.get("bottom"):
-        output += f"\n--- cursor: {cursors['bottom'][:40]}... ---\n"
+        output += f"\n--- cursor: {cursors['bottom']} ---\n"
 
     return output
 

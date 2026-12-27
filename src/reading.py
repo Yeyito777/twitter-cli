@@ -13,10 +13,17 @@ from src.helpers import (
 from src.payload import read_stdin_text, reject_inline_text
 
 
+def _positive_count(value):
+    count = int(value)
+    if count < 1:
+        raise argparse.ArgumentTypeError("count must be at least 1")
+    return count
+
+
 def timeline(argv):
     """Fetch and display the home timeline."""
     p = argparse.ArgumentParser(allow_abbrev=False, prog="twitter timeline")
-    p.add_argument("-n", "--count", type=int, default=20, help="Number of tweets")
+    p.add_argument("-n", "--count", "--limit", type=_positive_count, default=20, help="Number of tweets")
     p.add_argument("-c", "--cursor", type=str, help="Pagination cursor")
     p.add_argument("-l", "--latest", action="store_true", help="Chronological instead of algorithmic")
     args = p.parse_args(argv)
@@ -82,13 +89,15 @@ def search_data(query, count, cursor, latest):
 def search(argv):
     """Search tweets by keyword, hashtag, or advanced query."""
     p = argparse.ArgumentParser(allow_abbrev=False, prog="twitter search")
-    p.add_argument("query", nargs="+", help="Search query")
-    p.add_argument("-n", "--count", type=int, default=20, help="Number of results")
+    p.add_argument("query", nargs="+", help="Search query (use -- before terms starting with a dash)")
+    p.add_argument("-n", "--count", "--limit", type=_positive_count, default=20, help="Number of results")
     p.add_argument("-c", "--cursor", type=str, help="Pagination cursor")
     p.add_argument("-l", "--latest", action="store_true", help="Sort by latest")
-    args = p.parse_args(argv)
-
+    # Older argparse versions lose the option terminator in intermixed mode.
+    args = p.parse_args(argv) if "--" in argv else p.parse_intermixed_args(argv)
     query = " ".join(args.query)
+    if not query.strip():
+        p.error("provide a non-empty search query")
 
     data = search_data(query, args.count, args.cursor, args.latest)
 
@@ -171,7 +180,7 @@ def tweets(argv):
     """View a user's tweets."""
     p = argparse.ArgumentParser(allow_abbrev=False, prog="twitter tweets")
     p.add_argument("user", help="Username (with or without @)")
-    p.add_argument("-n", "--count", type=int, default=20, help="Number of tweets")
+    p.add_argument("-n", "--count", "--limit", type=_positive_count, default=20, help="Number of tweets")
     p.add_argument("-c", "--cursor", type=str, help="Pagination cursor")
     p.add_argument("--replies", action="store_true", help="Include replies")
     args = p.parse_args(argv)
@@ -257,7 +266,7 @@ def thread(argv):
 def notifications(argv):
     """View recent notifications."""
     p = argparse.ArgumentParser(allow_abbrev=False, prog="twitter notifications")
-    p.add_argument("-n", "--count", type=int, default=20, help="Number of notifications")
+    p.add_argument("-n", "--count", "--limit", type=_positive_count, default=20, help="Number of notifications")
     p.add_argument("-c", "--cursor", type=str, help="Pagination cursor")
     args = p.parse_args(argv)
 
@@ -296,7 +305,7 @@ def notifications(argv):
 def bookmarks(argv):
     """List bookmarked tweets."""
     p = argparse.ArgumentParser(allow_abbrev=False, prog="twitter bookmarks")
-    p.add_argument("-n", "--count", type=int, default=20, help="Number of bookmarks")
+    p.add_argument("-n", "--count", "--limit", type=_positive_count, default=20, help="Number of bookmarks")
     p.add_argument("-c", "--cursor", type=str, help="Pagination cursor")
     args = p.parse_args(argv)
 
@@ -332,7 +341,7 @@ def bookmarks(argv):
 def trending(argv):
     """View trending topics."""
     p = argparse.ArgumentParser(allow_abbrev=False, prog="twitter trending")
-    p.add_argument("-n", "--count", type=int, default=20, help="Number of trends")
+    p.add_argument("-n", "--count", "--limit", type=_positive_count, default=20, help="Number of trends")
     args = p.parse_args(argv)
 
     # Step 1: fetch ExplorePage to get the trending timeline ID
