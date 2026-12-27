@@ -3,7 +3,7 @@
 import argparse
 import sys
 
-from src.api import graphql_get, rest_get, xweb_query_get
+from src.api import error_codes, graphql_get, rest_get, xweb_query_get
 from src.parse import parse_timeline_entries, parse_tweet
 from src.format import format_timeline, format_tweet
 from src.helpers import (
@@ -18,6 +18,55 @@ def _positive_count(value):
     if count < 1:
         raise argparse.ArgumentTypeError("count must be at least 1")
     return count
+
+
+def _fetch(request, *args):
+    """Read commands only. Transport exceptions may contain private request URLs."""
+    try:
+        return request(*args)
+    except OSError as e:
+        if isinstance(e, TimeoutError) or "timed out" in str(e).lower() or "timeout" in str(e).lower():
+            raise RuntimeError("Read from X timed out. Try again later.") from None
+        raise RuntimeError(f"Could not read from X ({type(e).__name__}).") from None
+
+
+def _field(data, *path):
+    for key in path:
+        if not isinstance(data, dict):
+            return None
+        data = data.get(key)
+    return data
+
+
+def _read_error(data, command, fallback):
+    if _field(data, "errors"):
+        codes = ", ".join(map(str, error_codes(data)))
+        detail = f" (code {codes})" if codes else ""
+        return RuntimeError(f"twitter {command}: X returned an error{detail}.")
+    return RuntimeError(f"twitter {command}: {fallback}")
+
+
+def _timeline(data, command, *path):
+    instructions = _field(data, "data", *path, "instructions")
+    if not isinstance(instructions, list):
+        raise _read_error(data, command, "X did not return timeline instructions.")
+    entries = []
+    for inst in instructions:
+        if not isinstance(inst, dict):
+            raise _read_error(data, command, "Invalid timeline instruction.")
+        # x-web uses __typename and legacy timelines use type. A cache
+        # instruction can precede one or more batches of actual entries.
+        if (inst.get("type") or inst.get("__typename")) == "TimelineAddEntries":
+            if not isinstance(inst.get("entries"), list):
+                raise _read_error(data, command, "Invalid timeline entries.")
+            entries.extend(inst["entries"])
+    items, cursors = parse_timeline_entries(entries)
+    if data.get("errors"):
+        error = _read_error(data, command, "")
+        if not items:
+            raise error
+        print(f"Warning: {error} Results may be incomplete.", file=sys.stderr)
+    return items, cursors
 
 
 def timeline(argv):
@@ -38,10 +87,9 @@ def timeline(argv):
         variables["cursor"] = args.cursor
 
     op = "HomeLatestTimeline" if args.latest else "HomeTimeline"
-    data = graphql_get(Q[op], op, variables)
+    data = _fetch(graphql_get, Q[op], op, variables)
 
-    entries = data["data"]["home"]["home_timeline_urt"]["instructions"][0]["entries"]
-    tweets, cursors = parse_timeline_entries(entries)
+    tweets, cursors = _timeline(data, "timeline", "home", "home_timeline_urt")
 
     print(format_timeline(tweets, cursors))
 
@@ -61,14 +109,14 @@ def tweet(argv):
         "withVoice": True,
     }
 
-    data = graphql_get(Q["TweetResultByRestId"], "TweetResultByRestId", variables)
-    result = data.get("data", {}).get("tweetResult", {}).get("result")
+    data = _fetch(graphql_get, Q["TweetResultByRestId"], "TweetResultByRestId", variables)
+    result = _field(data, "data", "tweetResult", "result")
     parsed = parse_tweet(result)
 
     if parsed:
         print(format_tweet(parsed))
     else:
-        print("Tweet not found or could not be parsed.")
+        raise _read_error(data, "tweet", "Tweet not found or could not be parsed.")
 
 
 def search_data(query, count, cursor, latest):
@@ -99,29 +147,24 @@ def search(argv):
     if not query.strip():
         p.error("provide a non-empty search query")
 
-    data = search_data(query, args.count, args.cursor, args.latest)
+    data = _fetch(search_data, query, args.count, args.cursor, args.latest)
 
-    instructions = (
-        data.get("data", {})
-        .get("search_by_raw_query", {})
-        .get("search_timeline", {})
-        .get("timeline", {})
-        .get("instructions", [])
-    )
-
-    entries = []
-    for inst in instructions:
-        # x-web names the instruction "__typename", the legacy client "type".
-        if (inst.get("type") or inst.get("__typename")) == "TimelineAddEntries":
-            entries = inst.get("entries", [])
-            break
-
-    tweets, cursors = parse_timeline_entries(entries)
+    tweets, cursors = _timeline(data, "search", "search_by_raw_query", "search_timeline", "timeline")
 
     if not tweets:
         print(f"No results for: {query}")
     else:
         print(format_timeline(tweets, cursors))
+
+
+def _lookup_user(target, command):
+    screen_name = target.lstrip("@")
+    variables = {"screen_name": screen_name, "withSafetyModeUserFields": True}
+    data = _fetch(graphql_get, Q["UserByScreenName"], "UserByScreenName", variables)
+    result = _field(data, "data", "user", "result")
+    if not isinstance(result, dict) or not result or (command == "tweets" and not result.get("rest_id")):
+        raise _read_error(data, command, f"User @{screen_name} not found.")
+    return result
 
 
 def profile(argv):
@@ -130,17 +173,7 @@ def profile(argv):
     p.add_argument("user", help="Username (with or without @)")
     args = p.parse_args(argv)
 
-    screen_name = args.user.lstrip("@")
-
-    variables = {"screen_name": screen_name, "withSafetyModeUserFields": True}
-
-    data = graphql_get(Q["UserByScreenName"], "UserByScreenName", variables)
-    user_result = data.get("data", {}).get("user", {}).get("result", {})
-
-    if not user_result:
-        print(f"User @{screen_name} not found.")
-        return
-
+    user_result = _lookup_user(args.user, "profile")
     user_core = user_result.get("core", {})
     user_legacy = user_result.get("legacy", {})
     bio = (
@@ -185,7 +218,7 @@ def tweets(argv):
     p.add_argument("--replies", action="store_true", help="Include replies")
     args = p.parse_args(argv)
 
-    user_id, user_result = resolve_user_id(args.user)
+    user_id = _lookup_user(args.user, "tweets")["rest_id"]
 
     variables = {
         "userId": user_id,
@@ -199,22 +232,9 @@ def tweets(argv):
         variables["cursor"] = args.cursor
 
     op = "UserTweetsAndReplies" if args.replies else "UserTweets"
-    data = graphql_get(Q[op], op, variables)
+    data = _fetch(graphql_get, Q[op], op, variables)
 
-    instructions = (
-        data.get("data", {})
-        .get("user", {}).get("result", {})
-        .get("timeline", {}).get("timeline", {})
-        .get("instructions", [])
-    )
-
-    entries = []
-    for inst in instructions:
-        if inst.get("type") == "TimelineAddEntries":
-            entries = inst.get("entries", [])
-            break
-
-    items, cursors = parse_timeline_entries(entries)
+    items, cursors = _timeline(data, "tweets", "user", "result", "timeline", "timeline")
 
     if not items:
         print(f"No tweets found for @{args.user.lstrip('@')}")
@@ -241,24 +261,12 @@ def thread(argv):
         "withV2Timeline": True,
     }
 
-    data = graphql_get(Q["TweetDetail"], "TweetDetail", variables)
+    data = _fetch(graphql_get, Q["TweetDetail"], "TweetDetail", variables)
 
-    instructions = (
-        data.get("data", {})
-        .get("threaded_conversation_with_injections_v2", {})
-        .get("instructions", [])
-    )
-
-    entries = []
-    for inst in instructions:
-        if inst.get("type") == "TimelineAddEntries":
-            entries = inst.get("entries", [])
-            break
-
-    items, cursors = parse_timeline_entries(entries)
+    items, cursors = _timeline(data, "thread", "threaded_conversation_with_injections_v2")
 
     if not items:
-        print("Thread not found or could not be parsed.")
+        raise _read_error(data, "thread", "Thread not found or could not be parsed.")
     else:
         print(format_timeline(items, cursors))
 
@@ -277,24 +285,14 @@ def notifications(argv):
     if args.cursor:
         variables["cursor"] = args.cursor
 
-    data = graphql_get(
+    data = _fetch(
+        graphql_get,
         Q["NotificationsTimeline"], "NotificationsTimeline", variables,
     )
 
-    instructions = (
-        data.get("data", {})
-        .get("viewer_v2", {}).get("user_results", {}).get("result", {})
-        .get("notification_timeline", {}).get("timeline", {})
-        .get("instructions", [])
+    items, cursors = _timeline(
+        data, "notifications", "viewer_v2", "user_results", "result", "notification_timeline", "timeline",
     )
-
-    entries = []
-    for inst in instructions:
-        if inst.get("type") == "TimelineAddEntries":
-            entries = inst.get("entries", [])
-            break
-
-    items, cursors = parse_timeline_entries(entries)
 
     if not items:
         print("No notifications found.")
@@ -316,21 +314,9 @@ def bookmarks(argv):
     if args.cursor:
         variables["cursor"] = args.cursor
 
-    data = graphql_get(Q["Bookmarks"], "Bookmarks", variables)
+    data = _fetch(graphql_get, Q["Bookmarks"], "Bookmarks", variables)
 
-    instructions = (
-        data.get("data", {})
-        .get("bookmark_timeline_v2", {}).get("timeline", {})
-        .get("instructions", [])
-    )
-
-    entries = []
-    for inst in instructions:
-        if inst.get("type") == "TimelineAddEntries":
-            entries = inst.get("entries", [])
-            break
-
-    items, cursors = parse_timeline_entries(entries)
+    items, cursors = _timeline(data, "bookmarks", "bookmark_timeline_v2", "timeline")
 
     if not items:
         print("No bookmarks found.")
@@ -345,26 +331,26 @@ def trending(argv):
     args = p.parse_args(argv)
 
     # Step 1: fetch ExplorePage to get the trending timeline ID
-    data = graphql_get(
+    data = _fetch(
+        graphql_get,
         Q["ExplorePage"], "ExplorePage",
         {"count": 20, "includePromotedContent": False},
     )
 
-    body = data.get("data", {}).get("explore_page", {}).get("body", {})
-    timelines = body.get("timelines", [])
+    timelines = _field(data, "data", "explore_page", "body", "timelines") or []
 
     trending_id = None
     for t in timelines:
-        if t.get("id") == "trending":
-            trending_id = t.get("timeline", {}).get("id")
+        if _field(t, "id") == "trending":
+            trending_id = _field(t, "timeline", "id")
             break
 
     if not trending_id:
-        print("Error: could not find trending timeline.", file=sys.stderr)
-        sys.exit(1)
+        raise _read_error(data, "trending", "Could not find trending timeline.")
 
     # Step 2: fetch the trending timeline
-    data = graphql_get(
+    data = _fetch(
+        graphql_get,
         Q["GenericTimelineById"], "GenericTimelineById",
         {
             "timelineId": trending_id,
@@ -373,19 +359,7 @@ def trending(argv):
         },
     )
 
-    instructions = (
-        data.get("data", {})
-        .get("timeline", {}).get("timeline", {})
-        .get("instructions", [])
-    )
-
-    entries = []
-    for inst in instructions:
-        if inst.get("type") == "TimelineAddEntries":
-            entries = inst.get("entries", [])
-            break
-
-    items, cursors = parse_timeline_entries(entries)
+    items, cursors = _timeline(data, "trending", "timeline", "timeline")
 
     if not items:
         print("No trending topics found.")
