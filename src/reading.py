@@ -451,7 +451,13 @@ def dm(argv):
         action="store_true",
         help="Send a DM using text read exactly from stdin",
     )
-    args = p.parse_args(argv)
+    # Python 3.12 can leave text after --send unparsed. Don't let
+    # argparse echo the rejected DM in an "unrecognized arguments" error.
+    args, extra = p.parse_known_args(argv)
+    if extra:
+        if args.send:
+            reject_inline_text(p, extra, label="DM text")
+        p.error("unrecognized arguments: " + " ".join(extra))
 
     if args.inline_text:
         if args.send:

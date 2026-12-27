@@ -123,6 +123,7 @@ class DirectMessagePayloadTests(unittest.TestCase):
     def test_dm_send_rejects_inline_and_missing_payloads(self):
         for args, expected in (
             (["@recipient", "--send", "inline"], "DM text must be provided via stdin"),
+            (["@recipient", "-s", "private-message", "second"], "DM text must be provided via stdin"),
             (["@recipient", "--send"], "DM text is required on stdin"),
         ):
             result = subprocess.run(
@@ -135,6 +136,7 @@ class DirectMessagePayloadTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 2)
             self.assertIn(expected, result.stderr)
+            self.assertNotIn("private-message", result.stderr)
             self.assertNotIn("credentials", result.stderr.lower())
 
 
