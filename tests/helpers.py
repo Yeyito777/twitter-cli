@@ -19,5 +19,5 @@ SNAPSHOT = {
 }
 
 
-def response(payload, status=200):
-    return transport.Response(status, json.dumps(payload).encode(), "https://x.com/i/api")
+def response(payload, status=200, headers=None):
+    return transport.Response(status, json.dumps(payload).encode(), "https://x.com/i/api", headers=headers)

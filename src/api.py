@@ -117,7 +117,8 @@ def _send(method, path, tokens, *, query=None, body=None, content_type="applicat
     except ValueError:
         data = None
     if reading:
-        read_guard.note_answer(reading, error_codes(data), f"X's answer to {operation}", operation)
+        read_guard.note_answer(reading, error_codes(data), f"X's answer to {operation}", operation,
+                               status=response.status, headers=response.headers)
     if response.status >= 400:
         raise TwitterAPIError(response.status, error_codes(data), text[:500])
     if data is None:

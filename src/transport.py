@@ -42,11 +42,12 @@ def _get_session():
 
 
 class Response:
-    def __init__(self, status, body, url, cookies=None):
+    def __init__(self, status, body, url, cookies=None, headers=None):
         self.status = status
         self.body = body
         self.url = url
         self.cookies = cookies or {}
+        self.headers = {name.lower(): value for name, value in (headers or {}).items()}
 
     def text(self):
         return self.body.decode("utf-8", errors="replace")
@@ -72,7 +73,7 @@ def request(method, url, *, headers, data=None, timeout=TIMEOUT_SECONDS, allow_f
         except Exception as e:  # curl_cffi raises its own RequestException types
             raise OSError(f"{type(e).__name__}: {e}") from e
         cookies = {cookie.name: cookie.value for cookie in response.cookies.jar}
-        return Response(response.status_code, response.content, str(response.url), cookies)
+        return Response(response.status_code, response.content, str(response.url), cookies, response.headers)
     if not allow_fallback:
         raise OSError(impersonation_problem())
     # urllib cannot decode br/zstd, so it only offers what it can read.
@@ -80,9 +81,9 @@ def request(method, url, *, headers, data=None, timeout=TIMEOUT_SECONDS, allow_f
     req = urllib.request.Request(url, data=data, headers=dict(plain), method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return Response(resp.status, _decode(resp), resp.url, _set_cookies(resp))
+            return Response(resp.status, _decode(resp), resp.url, _set_cookies(resp), resp.headers)
     except urllib.error.HTTPError as e:
-        return Response(e.code, _decode(e), url, _set_cookies(e))
+        return Response(e.code, _decode(e), url, _set_cookies(e), e.headers)
 
 
 def _set_cookies(resp):
