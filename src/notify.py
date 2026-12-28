@@ -29,6 +29,8 @@ from src.accounts import (
     selected_alias,
 )
 from src.api import TwitterAPIError, error_codes, graphql_get
+from src.read_guard import ReadPaused
+from src.write_guard import active_lockout
 from src.agent_tweets import is_agent_tweet, list_agent_tweets, record_agent_tweet, unrecord_agent_tweet
 from src.auth import get_tokens
 from src.exocortex import (
@@ -315,6 +317,7 @@ class TwitterNotifyService:
         self.last_error = None
         self.next_poll_at = 0.0
         self.dead_login = None  # credentials mtime when X rejected this login
+        self.locked = False  # dead because X locked the account
         prefix = f"[{alias}] " if alias else ""
         self._log = lambda msg: log(prefix + msg)
 
@@ -670,12 +673,14 @@ class TwitterNotifyService:
     def poll(self):
         """Poll once and schedule the next poll, backing off after failures."""
         if self.dead_login is not None:
-            if self._credentials_mtime() == self.dead_login:
-                # No network: wait for 'twitter login' to replace the cookies.
+            unlocked = self.locked and active_lockout(self.alias) is None
+            if self._credentials_mtime() == self.dead_login and not unlocked:
+                # No network: wait for 'twitter login' to replace the cookies,
+                # or for 'twitter account unlock' after X locked the account.
                 self.next_poll_at = time.monotonic() + DEAD_LOGIN_RECHECK_SECONDS
                 return DEAD_LOGIN_RECHECK_SECONDS
             self.dead_login = None
-            self._log("Credentials changed; resuming notification polling")
+            self._log(f"{'Account unlocked' if unlocked else 'Credentials changed'}; resuming notification polling")
         try:
             stats = self.poll_once()
         except Exception as e:
@@ -683,10 +688,12 @@ class TwitterNotifyService:
             if kind == "dead":
                 self.dead_login = self._credentials_mtime()
                 self.last_error = (type(e).__name__, str(e))
+                self.locked = active_lockout(self.alias) is not None
                 relogin = f"twitter -a {self.alias} login" if self.alias else "twitter login"
                 self._log(
                     f"X rejected this login ({e}); stopped polling until "
                     f"'{relogin}' replaces its credentials"
+                    + (f" or 'twitter account unlock {self.alias}' clears the lock" if self.locked else "")
                 )
                 self.next_poll_at = time.monotonic() + DEAD_LOGIN_RECHECK_SECONDS
                 return DEAD_LOGIN_RECHECK_SECONDS
@@ -722,6 +729,8 @@ class TwitterNotifyService:
 
 def classify_poll_error(error):
     """'dead' (X rejects the login), 'throttle' (slow down for hours), or 'transient'."""
+    if isinstance(error, ReadPaused):
+        return "dead"
     if not isinstance(error, TwitterAPIError):
         return "transient"
     if error.status == 429 or error.codes & THROTTLE_CODES:

@@ -14,7 +14,7 @@ with a write unless:
   that do not look like the web client are what gets accounts flagged and
   suspended.
 
-Reads never pass through here.
+Reads have their own gate, ``read_guard``.
 """
 
 import json
@@ -84,6 +84,11 @@ def active_lockout(alias=None):
 
 def record_write_error(codes, message, operation):
     """Pause this account's writes after an answer from LOCKOUT_CODES."""
+    return lock_account(None, codes, message, operation)
+
+
+def lock_account(alias, codes, message, operation):
+    """Write the lockout marker of ``alias`` (None: the selected account)."""
     hits = [code for code in codes if code in LOCKOUT_CODES]
     if not hits:
         return None
@@ -98,7 +103,7 @@ def record_write_error(codes, message, operation):
     }
     from src.accounts import write_secure_json
 
-    write_secure_json(_lockout_file(), marker)
+    write_secure_json(_lockout_file(alias), marker)
     return marker
 
 

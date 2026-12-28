@@ -133,6 +133,7 @@ esac
 
 case "$cmd" in
     timeline|tweet|search|profile|tweets|thread|notifications|bookmarks|trending|dms|dm)
+        export TWITTER_PACE_READS=1
         run "from src.reading import $cmd; $cmd(sys.argv[2:])" "$@" ;;
     post|reply|delete)
         run "from src.posting import $cmd; $cmd(sys.argv[2:])" "$@" ;;

@@ -3,14 +3,15 @@
 Every request presents one browser identity (``fingerprint``) over Chrome's
 TLS/HTTP2 (``transport``), signed with an x-client-transaction-id and using
 the query IDs and feature switches of the live web client (``webclient``).
-Writes additionally pass ``write_guard`` before anything is sent.
+Reads are paced by ``read_guard``; writes pass ``write_guard`` before anything
+is sent.
 """
 
 import json
 import time
 import urllib.parse
 
-from src import fingerprint, transport, webclient
+from src import fingerprint, read_guard, transport, webclient
 from src.auth import get_tokens
 from src.write_guard import ensure_writes_allowed, record_write_error
 
@@ -98,6 +99,10 @@ def _send(method, path, tokens, *, query=None, body=None, content_type="applicat
 
     ``path`` is signed into the transaction ID; ``url`` defaults to x.com + path.
     """
+    reading = tokens.get("alias") if method == "GET" else None
+    operation = path.rsplit("/", 1)[-1]
+    if reading:
+        read_guard.wait_turn(reading, operation)
     txid = webclient.transaction_id(snapshot, method, path) if snapshot else None
     url = (url or API_ORIGIN + path) + (f"?{urllib.parse.urlencode(query)}" if query else "")
     headers = fingerprint.api_headers(
@@ -111,6 +116,8 @@ def _send(method, path, tokens, *, query=None, body=None, content_type="applicat
         data = json.loads(text) if text else {}
     except ValueError:
         data = None
+    if reading:
+        read_guard.note_answer(reading, error_codes(data), f"X's answer to {operation}", operation)
     if response.status >= 400:
         raise TwitterAPIError(response.status, error_codes(data), text[:500])
     if data is None:
