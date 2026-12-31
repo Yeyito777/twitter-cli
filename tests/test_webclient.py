@@ -125,6 +125,24 @@ class CacheTests(_Account):
         scripts = [c for c in x.call_args_list if c.args[1].startswith(webclient.ASSET_BASE)]
         self.assertEqual(len(scripts), 4)
 
+    def test_prune_cache_once_for_a_batch_of_new_assets(self):
+        assets = webclient._asset_dir()
+        assets.mkdir(parents=True)
+        stale = assets / "stale.js"
+        stale.touch()
+        os.utime(stale, (0, 0))
+        with (
+            patch.object(transport, "request", fake_x()),
+            patch.object(webclient, "_prune_assets", wraps=webclient._prune_assets) as prune,
+        ):
+            webclient.fetch(TOKENS)
+            self.assertFalse(stale.exists())
+            prune.assert_called_once_with(assets)
+            with patch.object(webclient.time, "time", return_value=time.time() + webclient.SNAPSHOT_TTL + 1):
+                (assets / "main.0123abcd.js").unlink()
+                webclient.fetch(TOKENS)
+            self.assertEqual(prune.call_count, 2)
+
     def test_failure_is_cached_instead_of_refetching_before_every_call(self):
         with patch.object(transport, "request", fake_x(page_status=503)) as x:
             for _ in range(3):

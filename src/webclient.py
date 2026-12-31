@@ -116,6 +116,7 @@ TXID_KEYWORD = "obfiowerehiring"
 TXID_EXTRA_BYTE = 3
 
 _memory = {}
+_last_asset_prune = {}
 
 
 class WebClientError(RuntimeError):
@@ -200,7 +201,13 @@ def _asset(name, base=ASSET_BASE):
         raise WebClientError(f"HTTP {response.status} loading {name}")
     text = response.text()
     path.parent.mkdir(parents=True, exist_ok=True)
-    _prune_assets(path.parent)
+    # One deployment can add hundreds of files. Avoid walking the whole
+    # cache for each of them, while still pruning in long-lived notifiers.
+    now = time.time()
+    last = _last_asset_prune.get(path.parent)
+    if last is None or not 0 <= now - last < SNAPSHOT_TTL:
+        _prune_assets(path.parent)
+        _last_asset_prune[path.parent] = now
     tmp = path.with_suffix(".tmp")
     tmp.write_text(text)
     tmp.replace(path)
