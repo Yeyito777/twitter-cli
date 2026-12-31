@@ -3,7 +3,9 @@ import os
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import Mock, patch
 
 import bs4
@@ -124,6 +126,30 @@ class CacheTests(_Account):
             webclient.load(TOKENS, "main", refresh=True)
         scripts = [c for c in x.call_args_list if c.args[1].startswith(webclient.ASSET_BASE)]
         self.assertEqual(len(scripts), 4)
+
+    def test_parallel_refreshes_publish_complete_cache_files(self):
+        # A foreground read can refresh at the same time as the notifier.
+        # Stop both writers just before rename to force the overlap.
+        barrier = Barrier(2, timeout=3)
+        replace = os.replace
+
+        def simultaneous(src, dst):
+            barrier.wait()
+            replace(src, dst)
+
+        path = webclient._snapshot_file("main")
+        snapshots = [{"ok": True, "client": name} for name in ("a", "b")]
+        with (
+            patch.object(os, "replace", simultaneous),
+            patch.object(transport, "request", fake_x()),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            list(pool.map(lambda value: webclient._write_json(path, value), snapshots))
+            self.assertIn(json.loads(path.read_text()), snapshots)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            name = "main.0123abcd.js"
+            self.assertEqual(list(pool.map(webclient._asset, [name, name])), [MAIN_JS, MAIN_JS])
+            self.assertEqual((webclient._asset_dir() / name).read_text(), MAIN_JS)
 
     def test_prune_cache_once_for_a_batch_of_new_assets(self):
         assets = webclient._asset_dir()

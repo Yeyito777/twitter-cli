@@ -36,6 +36,7 @@ import math
 import os
 import random
 import re
+import tempfile
 import time
 from pathlib import Path
 
@@ -144,12 +145,22 @@ def _read_json(path):
         return None
 
 
+def _write_cache(path, text):
+    # The notifier and the CLI can refresh the same file concurrently.
+    # Each writer must finish its own temporary file before publishing it.
+    fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
 def _write_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(value, separators=(",", ":")))
-    os.chmod(tmp, 0o600)
-    tmp.replace(path)
+    _write_cache(path, json.dumps(value, separators=(",", ":")))
 
 
 def load(tokens, alias, *, refresh=False):
@@ -208,9 +219,7 @@ def _asset(name, base=ASSET_BASE):
     if last is None or not 0 <= now - last < SNAPSHOT_TTL:
         _prune_assets(path.parent)
         _last_asset_prune[path.parent] = now
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(text)
-    tmp.replace(path)
+    _write_cache(path, text)
     return text
 
 
