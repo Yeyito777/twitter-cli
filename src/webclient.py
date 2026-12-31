@@ -43,6 +43,9 @@ from src import fingerprint, transport
 
 SNAPSHOT_TTL = 45 * 60
 FAILURE_TTL = 30 * 60
+# Without a network (e.g. right after boot) nothing was asked of X: retry soon.
+OFFLINE_FAILURE_TTL = 30
+OFFLINE_ERRORS = ("DNSError", "Could not resolve host", "Network is unreachable")
 HOME_URL = "https://x.com/home"
 ASSET_BASE = "https://abs.twimg.com/responsive-web/client-web/"
 XWEB_BASE = "https://abs.twimg.com/x-web/x-web/"
@@ -158,9 +161,11 @@ def load(tokens, alias, *, refresh=False):
         if cached.get("ok") and age < SNAPSHOT_TTL:
             _memory[path] = cached
             return cached
-        if not cached.get("ok") and age < FAILURE_TTL:
+        error = str(cached.get("error"))
+        ttl = OFFLINE_FAILURE_TTL if any(mark in error for mark in OFFLINE_ERRORS) else FAILURE_TTL
+        if not cached.get("ok") and age < ttl:
             _memory[path] = cached
-            raise WebClientError(f"{cached.get('error')} (cached; retried after {FAILURE_TTL // 60} min)")
+            raise WebClientError(f"{error} (cached; retried after {ttl} s)")
     try:
         snapshot = fetch(tokens)
     except Exception as e:
