@@ -85,6 +85,47 @@ class SnapshotTests(_Account):
         self.assertNotIn("Unused01.js", scripts)
         self.assertNotIn("Unused02.js", scripts)
 
+    def test_page_import_map_resolves_static_lazy_and_search_chunks(self):
+        # The site serves the mapped files only. Keep modulepreload links
+        # pointing at the actual filenames, as on the deployed page.
+        names = ("Core0001.js", "Tweet001.js", "Search01.js", "SearchQ01.js")
+        base = webclient.XWEB_ASSETS
+        mapping = {base + "old-" + name: base + name for name in names}
+        mapping[base + "old.css"] = base + "new.css"
+        tag = '<script nonce="abc" type="importmap">' + json.dumps({"imports": mapping}) + "</script>"
+        page = HOME.replace("<head>", "<head>" + tag)
+        server = fake_x(page=page)
+
+        def request(method, url, **kwargs):
+            response = server(method, url, **kwargs)
+            if url.startswith(webclient.XWEB_BASE):
+                for name in names:
+                    response.body = response.body.replace(name.encode(), ("old-" + name).encode())
+            return response
+
+        with patch.object(transport, "request", request):
+            snapshot = webclient.fetch(TOKENS)
+        self.assertEqual(webclient.read_query_id(snapshot, "SearchByRawQuery"), "search-q-id")
+        self.assertIsNone(webclient.write_problem(snapshot, "CreateTweet"))
+        urls = [c.args[1] for c in server.call_args_list]
+        for name in names:
+            self.assertEqual(urls.count(base + name), 1)
+            self.assertNotIn(base + "old-" + name, urls)
+
+    def test_invalid_import_map_fails_before_loading_scripts(self):
+        for value in ["{", '{"imports":[]}']:
+            tag = '<script type="importmap">' + value + "</script>"
+            with self.subTest(value=value), self.assertRaisesRegex(webclient.WebClientError, "invalid x-web"):
+                webclient._xweb_imports(tag)
+
+    def test_missing_mapped_script_is_still_a_failure(self):
+        base = webclient.XWEB_ASSETS
+        mapping = {base + "Core0001.js": base + "missing.js"}
+        tag = '<script type="importmap">' + json.dumps({"imports": mapping}) + "</script>"
+        with patch.object(transport, "request", fake_x(page=HOME.replace("<head>", "<head>" + tag))):
+            with self.assertRaisesRegex(webclient.WebClientError, "HTTP 404 loading missing.js"):
+                webclient.fetch(TOKENS)
+
     def test_transaction_id_uses_the_indices_of_the_page_loaded_module(self):
         snapshot, _ = self.snapshot()
         module = (FIXTURES / "Txid0001.js").read_text()

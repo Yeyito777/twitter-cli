@@ -377,7 +377,35 @@ def parse_initial_switches(html):
     return features
 
 
-def _count_dependencies(text, counts):
+def _xweb_imports(html):
+    """Resolve x-web's hashed JS aliases, only inside its own asset directory.
+
+    The HTML's modulepreload links and script tags already use the final URLs.
+    Static and dynamic imports in the bundles still refer to the build names,
+    which may not exist on the CDN.
+    """
+    import bs4
+
+    aliases = {}
+    page = bs4.BeautifulSoup(html, "html.parser")
+    for script in page.find_all("script", type="importmap"):
+        try:
+            data = json.loads(script.string or "{}")
+        except ValueError as exc:
+            raise WebClientError("invalid x-web import map") from exc
+        imports = data.get("imports", {}) if isinstance(data, dict) else None
+        if not isinstance(imports, dict):
+            raise WebClientError("invalid x-web import map")
+        for source, target in imports.items():
+            if not source.startswith(XWEB_ASSETS) or not source.endswith(".js"):
+                continue
+            if not isinstance(target, str) or not target.startswith(XWEB_ASSETS):
+                raise WebClientError(f"unexpected import map target for {source}")
+            aliases.setdefault(source[len(XWEB_ASSETS):], target[len(XWEB_ASSETS):])
+    return aliases
+
+
+def _count_dependencies(text, counts, aliases):
     """Score the lazily loaded chunks a script's Vite preload table lists.
 
     Each lazy import adds 1/len(table) to the chunks it preloads, so chunks
@@ -387,6 +415,7 @@ def _count_dependencies(text, counts):
     if not table:
         return
     names = re.findall(r'"assets/([\w-]+\.js)"', table.group(1))
+    names = [aliases.get(name, name) for name in names]
     for call in _MAPDEPS_CALL_RE.findall(text):
         for index in call.split(","):
             if int(index) < len(names):
@@ -413,7 +442,11 @@ def route_loader_chunk(text, route):
 
 def _fetch_xweb(html):
     entry = _XWEB_ENTRY_RE.search(html).group(1)
+    aliases = _xweb_imports(html)
     loaded = {}
+
+    def static_imports(text):
+        return (aliases.get(dep, dep) for dep in _STATIC_IMPORT_RE.findall(text))
 
     def load_chunk(name, base=XWEB_ASSETS):
         if name not in loaded:
@@ -427,7 +460,7 @@ def _fetch_xweb(html):
         if name in loaded:
             continue
         text = load_chunk(name, XWEB_BASE if name == entry else XWEB_ASSETS)
-        pending += [dep for dep in _STATIC_IMPORT_RE.findall(text) if dep not in loaded]
+        pending += [dep for dep in static_imports(text) if dep not in loaded]
 
     # The transaction-ID module is one of the scripts the page itself loads.
     page_scripts = sorted({name + ".js" for group in _XWEB_LOADER_RE.findall(html)
@@ -443,7 +476,7 @@ def _fetch_xweb(html):
     def scan(text):
         operations.update(parse_relay_operations(text))
         rest.update(path for path in XWEB_REST_WRITES if path in text)
-        _count_dependencies(text, counts)
+        _count_dependencies(text, counts, aliases)
 
     for text in loaded.values():
         scan(text)
@@ -454,7 +487,7 @@ def _fetch_xweb(html):
             for text in loaded.values():
                 chunk = route_loader_chunk(text, route)
                 if chunk:
-                    found[route] = chunk
+                    found[route] = aliases.get(chunk, chunk)
                     break
         return found
 
@@ -476,7 +509,7 @@ def _fetch_xweb(html):
                     if query in XWEB_ROUTE_QUERIES:
                         operations[query] = op
                 if depth < XWEB_ROUTE_DEPTH:
-                    pending += [(dep, depth + 1) for dep in _STATIC_IMPORT_RE.findall(text)]
+                    pending += [(dep, depth + 1) for dep in static_imports(text)]
 
     # Then the lazily loaded chunks, most widely shared first, until every
     # write this tool can send is found.
