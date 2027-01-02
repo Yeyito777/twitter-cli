@@ -29,7 +29,7 @@ _ALIAS_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
 MUTATING_COMMANDS = {
     "post", "reply", "delete",
-    "like", "unlike", "rt", "unrt", "bookmark", "unbookmark",
+    "like", "unlike", "rt", "unrt", "bookmark", "unbookmark", "not-interested",
     "follow", "unfollow", "mute", "unmute", "block", "unblock",
     "login", "logout",
 }

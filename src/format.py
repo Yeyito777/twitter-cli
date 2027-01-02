@@ -25,7 +25,7 @@ def format_tweet(tweet, indent=0):
     tweet_id = tweet["id"]
 
     # Header
-    lines.append(f"{pad}@{handle} ({name})  {date}")
+    lines.append(f"{pad}@{handle} ({name})  {date}{'  [ad]' if tweet.get('promoted') else ''}")
     lines.append(f"{pad}https://x.com/{handle}/status/{tweet_id}")
 
     # If retweet, show original

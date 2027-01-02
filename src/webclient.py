@@ -104,6 +104,11 @@ XWEB_REST_WRITES = (
     "/1.1/blocks/create.json", "/1.1/blocks/destroy.json",
     "/i/media/upload.json",   # on upload.x.com (api.upload_media), not api.x.com
 )
+# "Not interested in this post": the timeline itself hands out the address (a
+# feedback_url per post), so no script names it. The live client carries it as
+# long as its feedback code, recognised by this mutation, is there.
+FEEDBACK_PATH = "/2/timeline/feedback.json"
+FEEDBACK_MARKER = "feedbackContextApplyMutation"
 # Read queries the x-web client defines in a route's own chunk, not in a shared
 # one: operation -> the route whose lazy loader (and its imports) carries it.
 XWEB_ROUTE_QUERIES = {"SearchByRawQuery": "/search"}
@@ -529,7 +534,7 @@ def _fetch_xweb(html):
 
     # Then the lazily loaded chunks, most widely shared first, until every
     # write this tool can send is found.
-    wanted = {op for op, _variables, _field in XWEB_MUTATIONS.values()}
+    wanted = {op for op, _variables, _field in XWEB_MUTATIONS.values()} | {FEEDBACK_MARKER}
     scan_capped = True
     for _ in range(XWEB_MAX_CHUNKS):
         candidates = [name for name in counts if name not in loaded]
@@ -621,6 +626,10 @@ def write_problem(snapshot, operation_name):
         if operation_name.startswith("/") or operation(snapshot, operation_name):
             return None
         return f"{operation_name} is not an operation of the live web client"
+    if operation_name == FEEDBACK_PATH:
+        if FEEDBACK_MARKER in (snapshot.get("operations") or {}):
+            return None
+        return "the live web client's post feedback code was not found"
     if operation_name.startswith("/"):
         if operation_name not in XWEB_REST_WRITES:
             return f"{operation_name} is not ported to X's new web client yet"

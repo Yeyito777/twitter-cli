@@ -2,7 +2,10 @@
 
 import argparse
 
-from src.api import graphql_post, rest_post
+import random
+import time
+
+from src.api import graphql_post, rest_post, send_feedback
 from src.helpers import Q, require_tweet_ref, resolve_user_id
 
 
@@ -79,6 +82,30 @@ def unbookmark(argv):
     tweet_id = require_tweet_ref(args.tweet)
     graphql_post(Q["DeleteBookmark"], "DeleteBookmark", {"tweet_id": tweet_id})
     print("Unbookmarked.")
+
+
+def not_interested(argv):
+    """Tell X "Not interested in this post", as its post menu does."""
+    p = argparse.ArgumentParser(allow_abbrev=False, prog="twitter not-interested")
+    p.add_argument("tweet", help="Tweet ID or URL from a home timeline read lately")
+    p.add_argument("--author", action="store_true", help="Also choose 'Show fewer posts from' its author")
+    p.add_argument("--undo", action="store_true", help="Take it back")
+    args = p.parse_args(argv)
+
+    from src.reading import saved_feedback
+
+    tweet_id = require_tweet_ref(args.tweet)
+    post = saved_feedback().get(tweet_id)
+    if not post or "DontLike" not in post["choices"]:
+        raise RuntimeError("X offered no 'not interested' for this post in the home timelines read lately. "
+                           "Run 'twitter timeline' first; ads have none (block their account instead).")
+    send_feedback(post["choices"]["DontLike"], args.undo)
+    done = "Took back not interested" if args.undo else "Not interested"
+    if args.author and "SeeFewer" in post["choices"]:
+        time.sleep(random.uniform(1.5, 4))  # the menu asks this after the first choice
+        send_feedback(post["choices"]["SeeFewer"], args.undo)
+        done += f", fewer posts from @{post['handle']}" if not args.undo else " (and the author)"
+    print(done + ".")
 
 
 # ─── User actions ─────────────────────────────────────────

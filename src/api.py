@@ -306,6 +306,28 @@ def rest_post(endpoint, body=None, form=False, *, tokens=None):
     return answer
 
 
+def send_feedback(feedback_url, undo=False, *, tokens=None):
+    """Press one of the feedback choices a timeline attached to a post (a write).
+
+    ``feedback_url`` is X's own, e.g. /2/timeline/feedback.json?feedback_type=DontLike&action_metadata=…
+    The x-web client posts to it on api.x.com with the type repeated in the body.
+    """
+    endpoint, _, query = feedback_url.partition("?")
+    query = urllib.parse.parse_qsl(query, keep_blank_values=True)
+    kind = dict(query).get("feedback_type")
+    if endpoint != webclient.FEEDBACK_PATH or not kind:
+        raise ValueError("not a timeline feedback address")
+    tokens = tokens or get_tokens()
+    snapshot = ensure_writes_allowed(endpoint, tokens)
+    request = webclient.rest_write_request(snapshot, endpoint)
+    body = urllib.parse.urlencode({"feedback_type": kind, "undo": "true" if undo else "false"}).encode()
+    return _send_write(
+        "POST", request["path"], tokens, endpoint, query=query, body=body,
+        content_type="application/x-www-form-urlencoded;charset=UTF-8", snapshot=snapshot,
+        url=request["url"], site=request["site"],
+    )
+
+
 # ---- media upload (x-web: upload.x.com, INIT / APPEND / FINALIZE, parameters in the query string)
 
 UPLOAD_PATH = "/i/media/upload.json"

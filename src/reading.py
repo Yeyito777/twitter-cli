@@ -4,7 +4,7 @@ import argparse
 import sys
 
 from src.api import error_codes, graphql_get, rest_get, xweb_query_get
-from src.parse import parse_timeline_entries, parse_tweet
+from src.parse import parse_feedback, parse_timeline_entries, parse_tweet
 from src.format import format_timeline, format_tweet
 from src.helpers import (
     Q, DM_PARAMS, require_tweet_ref, compact_num, resolve_user_id,
@@ -69,6 +69,45 @@ def _timeline(data, command, *path):
     return items, cursors
 
 
+FEEDBACK_KEEP = 400  # posts; X's feedback addresses are only good for a recent timeline
+
+
+def _feedback_file():
+    from src.accounts import account_dir
+
+    return account_dir() / "timeline-feedback.json"
+
+
+def saved_feedback():
+    """{tweet ID: {"handle", "choices"}} from the home timelines read lately."""
+    import json
+
+    try:
+        data = json.loads(_feedback_file().read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def remember_feedback(urt, tweets):
+    """Keep each post's feedback addresses for ``twitter not-interested``."""
+    from src.accounts import write_secure_json
+
+    entries = [entry for inst in urt["instructions"] for entry in inst.get("entries") or ()]
+    found = parse_feedback(urt, entries)
+    if not found:
+        return
+    handles = {tweet["id"]: tweet["handle"] for tweet in tweets if tweet.get("id")}
+    saved = saved_feedback()
+    saved.update({post: {"handle": handles.get(post, ""), "choices": choices} for post, choices in found.items()})
+    newest = sorted(saved, key=int, reverse=True)
+    keep = set(found) | set(newest[:FEEDBACK_KEEP])
+    try:
+        write_secure_json(_feedback_file(), {post: saved[post] for post in saved if post in keep})
+    except OSError:
+        pass
+
+
 def timeline(argv):
     """Fetch and display the home timeline."""
     p = argparse.ArgumentParser(allow_abbrev=False, prog="twitter timeline")
@@ -90,6 +129,7 @@ def timeline(argv):
     data = _fetch(graphql_get, Q[op], op, variables)
 
     tweets, cursors = _timeline(data, "timeline", "home", "home_timeline_urt")
+    remember_feedback(_field(data, "data", "home", "home_timeline_urt"), tweets)
 
     print(format_timeline(tweets, cursors))
 

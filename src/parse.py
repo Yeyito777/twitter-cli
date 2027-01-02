@@ -209,6 +209,37 @@ def parse_trend(item):
     }
 
 
+def parse_feedback(timeline, entries):
+    """{tweet ID: {feedback type: X's feedback address}} for a home timeline's posts.
+
+    X lists the choices once per response (``responseObjects.feedbackActions``)
+    and each post refers to them by key; "DontLike" leads to "SeeFewer" and
+    "NotRelevant" as its children.  x-web spells the same fields in snake_case.
+    """
+    def pick(data, camel, snake):
+        data = data if isinstance(data, dict) else {}
+        return data.get(camel) or data.get(snake)
+
+    actions = {action.get("key"): action.get("value") or {} for action in
+               pick(pick(timeline, "responseObjects", "response_objects"), "feedbackActions", "feedback_actions") or ()}
+    found = {}
+    for entry in entries:
+        entry_id = entry.get("entryId") or entry.get("entry_id") or ""
+        info = pick(entry.get("content"), "feedbackInfo", "feedback_info")
+        if not entry_id.startswith("tweet-") or not info:
+            continue
+        choices = {}
+        for key in pick(info, "feedbackKeys", "feedback_keys") or ():
+            action = actions.get(key, {})
+            for one in (action, *(actions.get(k, {}) for k in pick(action, "childKeys", "child_keys") or ())):
+                kind, url = pick(one, "feedbackType", "feedback_type"), pick(one, "feedbackUrl", "feedback_url")
+                if kind and url:
+                    choices[kind] = url
+        if choices:
+            found[entry_id[len("tweet-"):]] = choices
+    return found
+
+
 def parse_timeline_entries(entries):
     """Parse timeline entries into a list of items and cursor info.
 
@@ -231,6 +262,8 @@ def parse_timeline_entries(entries):
                 result = item.get("tweet_results", {}).get("result")
                 tweet = parse_tweet(result)
                 if tweet:
+                    if str(entry.get("entryId") or entry.get("entry_id")).startswith("promoted-"):
+                        tweet["promoted"] = True
                     items.append(tweet)
 
             elif item_type == "TimelineNotification":

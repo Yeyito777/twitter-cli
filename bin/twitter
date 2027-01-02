@@ -37,6 +37,8 @@ commands:
     bookmark, bm         Bookmark a tweet
     unbookmark, ubm      Remove a bookmark
     follow / unfollow    Follow or unfollow a user
+    not-interested <id>  Not interested in this post (from the home feed just read;
+                         --author: fewer from its author too, --undo)
     mute / unmute        Mute or unmute a user
     block / unblock      Block or unblock a user
 
@@ -139,6 +141,8 @@ case "$cmd" in
         run "from src.posting import $cmd; $cmd(sys.argv[2:])" "$@" ;;
     like|unlike|rt|unrt|bookmark|unbookmark|follow|unfollow|mute|unmute|block|unblock)
         run "from src.engagement import $cmd; $cmd(sys.argv[2:])" "$@" ;;
+    not-interested)
+        run "from src.engagement import not_interested; not_interested(sys.argv[2:])" "$@" ;;
     login|logout)
         run "from src.auth import $cmd; $cmd(sys.argv[2:])" "$@" ;;
     doctor)
